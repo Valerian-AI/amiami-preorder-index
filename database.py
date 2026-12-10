@@ -1,7 +1,28 @@
+import re
 import sqlite3
+from datetime import date, datetime
 from pathlib import Path
 
+from dateutil import parser as date_parser
+
 DB_PATH = Path(__file__).parent / "amiami.db"
+
+MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def normalize_month(value: str | None) -> str:
+    """Return a YYYY-MM string when the text looks like a month, else the trimmed text.
+
+    Keeps the monthly totals sorted correctly and matches <input type="month">.
+    """
+    text = (value or "").strip()
+    if not text or MONTH_RE.match(text):
+        return text
+    try:
+        dt = date_parser.parse(text, default=datetime(date.today().year, 1, 1))
+        return dt.strftime("%Y-%m")
+    except (ValueError, OverflowError):
+        return text
 
 
 def get_connection() -> sqlite3.Connection:
@@ -52,12 +73,24 @@ def init_db() -> None:
             "order_number": "TEXT DEFAULT ''",
             "order_month": "TEXT DEFAULT ''",
             "ordered_date": "TEXT DEFAULT ''",
-            "ordered_by": "TEXT DEFAULT 'Summer'",
+            "ordered_by": "TEXT DEFAULT ''",
             "notes": "TEXT DEFAULT ''",
             "status": "TEXT DEFAULT 'Pre-Ordered'",
         }
         for col_name, col_def in new_columns.items():
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE items ADD COLUMN {col_name} {col_def}")
+
+        # One-time cleanup: turn free-text months ("December 2026") into YYYY-MM.
+        rows = conn.execute(
+            "SELECT DISTINCT order_month FROM items WHERE order_month IS NOT NULL AND order_month != ''"
+        ).fetchall()
+        for row in rows:
+            old = row["order_month"]
+            new = normalize_month(old)
+            if new != old:
+                conn.execute(
+                    "UPDATE items SET order_month = ? WHERE order_month = ?", (new, old)
+                )
 
         conn.commit()

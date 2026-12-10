@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AmiAmi Pre-Order Indexer</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.5/dist/cdn.min.js"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen p-6" x-data="trackerApp()" x-init="loadState()">
   <div class="max-w-[1440px] mx-auto space-y-8">
@@ -15,7 +15,7 @@
         <div>
           <h1 class="text-2xl font-bold tracking-tight">AmiAmi Pre-Order Indexer</h1>
           <p class="text-xs text-slate-400 mt-0.5">
-            Live Rates: 1 JPY = <span class="text-slate-200 font-medium" x-text="state.fx.jpy_to_gbp"></span> GBP
+            <span :class="state.fx.stale ? 'text-amber-400' : ''" x-text="state.fx.stale ? 'Offline rates (may be outdated):' : 'Live Rates:'"></span> 1 JPY = <span class="text-slate-200 font-medium" x-text="state.fx.jpy_to_gbp"></span> GBP
             · 1 GBP = <span class="text-slate-200 font-medium" x-text="state.fx.gbp_to_mxn"></span> MXN
             · Effective 1 JPY = <span class="text-emerald-300 font-medium" x-text="state.fx.jpy_to_mxn"></span> MXN
           </p>
@@ -194,7 +194,7 @@
               <div class="relative">
                 <a :href="item.url" target="_blank" rel="noopener noreferrer" class="block bg-slate-950 h-52 flex items-center justify-center overflow-hidden group">
                   <img
-                    :src="item.image_filename ? '/static/images/' + item.image_filename : 'https://via.placeholder.com/400x260/0f172a/94a3b8?text=No+Image'"
+                    :src="item.image_filename ? '/static/images/' + item.image_filename : placeholder(400, 260, 'No image')"
                     :alt="item.display_name"
                     class="w-full h-full object-contain group-hover:scale-105 transition duration-200"
                   />
@@ -404,7 +404,7 @@
                   <div class="flex items-start gap-2.5">
                     <a :href="item.url" target="_blank" rel="noopener noreferrer" class="shrink-0">
                       <img
-                        :src="item.image_filename ? '/static/images/' + item.image_filename : 'https://via.placeholder.com/60x60/0f172a/94a3b8?text=Img'"
+                        :src="item.image_filename ? '/static/images/' + item.image_filename : placeholder(60, 60, 'Img')"
                         :alt="item.display_name"
                         class="w-11 h-11 rounded object-cover bg-slate-950 border border-slate-800"
                       />
@@ -453,17 +453,16 @@
                     type="text"
                     :value="item.ordered_by"
                     @change="updateField(item.id, { ordered_by: $event.target.value })"
-                    placeholder="Summer"
+                    :placeholder="state.default_ordered_by"
                     class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
                   />
                 </td>
 
                 <td class="p-3">
                   <input
-                    type="text"
+                    type="month"
                     :value="item.order_month"
                     @change="updateField(item.id, { order_month: $event.target.value })"
-                    placeholder="e.g. 2026-12"
                     class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
                   />
                 </td>
@@ -554,23 +553,36 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-lg font-bold text-slate-100">
-            Yearly Total (<span x-text="unpaidOnly ? 'Unpaid Active Orders' : 'All Active Orders'"></span>)
+            <span x-text="yearFilter === 'ALL' ? 'Grand Total' : yearFilter + ' Total'"></span> (<span x-text="unpaidOnly ? 'Unpaid Active Orders' : 'All Active Orders'"></span>)
           </h2>
-          <p class="text-xs text-slate-400" x-text="(state.yearly_totals.active_count || 0) + ' of ' + (state.yearly_totals.total_count || 0) + ' items included in yearly total'"></p>
+          <p class="text-xs text-slate-400" x-text="(state.yearly_totals.active_count || 0) + ' of ' + (state.yearly_totals.total_count || 0) + ' items included in this total'"></p>
         </div>
+        <label class="flex items-center gap-1.5 text-xs text-slate-400">
+          <span>Year:</span>
+          <select
+            x-model="yearFilter"
+            @change="loadState()"
+            class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 outline-none focus:border-indigo-500"
+          >
+            <option value="ALL">All years</option>
+            <template x-for="y in state.available_years" :key="'year-' + y">
+              <option :value="String(y)" x-text="y"></option>
+            </template>
+          </select>
+        </label>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div class="text-xs uppercase tracking-wider text-slate-400">Yearly Total (JPY)</div>
+          <div class="text-xs uppercase tracking-wider text-slate-400">Total (JPY)</div>
           <div class="text-2xl font-bold mt-1 text-amber-300" x-text="'¥' + Number(state.yearly_totals.jpy || 0).toLocaleString()"></div>
         </div>
         <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div class="text-xs uppercase tracking-wider text-slate-400">Yearly Total (GBP)</div>
+          <div class="text-xs uppercase tracking-wider text-slate-400">Total (GBP)</div>
           <div class="text-2xl font-bold mt-1 text-sky-400" x-text="'£' + Number(state.yearly_totals.gbp || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></div>
         </div>
         <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div class="text-xs uppercase tracking-wider text-slate-400">Yearly Total (MXN)</div>
+          <div class="text-xs uppercase tracking-wider text-slate-400">Total (MXN)</div>
           <div class="text-2xl font-bold mt-1 text-emerald-400" x-text="'$' + Number(state.yearly_totals.mxn || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' MXN'"></div>
         </div>
       </div>
@@ -586,22 +598,32 @@
         newShippingJpy: 0,
         newOrderedDate: '',
         newDeadline: '',
-        newOrderedBy: 'Summer',
+        newOrderedBy: '',
         newStatus: 'Pre-Ordered',
         newTransitMin: 7,
         newTransitMax: 21,
         monthFilter: 'ALL',
         statusFilter: 'ALL',
         unpaidOnly: false,
+        yearFilter: 'ALL',
         loading: false,
         syncingId: null,
         savedBadge: false,
         savedTimer: null,
         state: {
-          fx: { jpy_to_gbp: 0.00476, gbp_to_mxn: 25.5, jpy_to_mxn: 0.121 },
+          fx: { jpy_to_gbp: 0.00476, gbp_to_mxn: 25.5, jpy_to_mxn: 0.121, stale: false },
+          available_years: [],
+          default_ordered_by: '',
           monthly_totals: [],
           yearly_totals: { active_count: 0, total_count: 0, jpy: 0, gbp: 0, mxn: 0 },
           items: []
+        },
+        placeholder(w, h, label) {
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`
+            + `<rect width="100%" height="100%" fill="#0f172a"/>`
+            + `<text x="50%" y="50%" fill="#94a3b8" font-family="sans-serif" font-size="${Math.max(10, Math.round(h / 14))}" `
+            + `text-anchor="middle" dominant-baseline="middle">${label}</text></svg>`;
+          return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
         },
         statusBadgeClass(status) {
           switch (status) {
@@ -662,10 +684,14 @@
           const params = new URLSearchParams();
           if (refreshFx) params.set('refresh_fx', 'true');
           if (this.unpaidOnly) params.set('unpaid_only', 'true');
+          if (this.yearFilter !== 'ALL') params.set('year', this.yearFilter);
           const qs = params.toString();
           const res = await fetch('/api/state' + (qs ? '?' + qs : ''));
           if (res.ok) {
             this.state = await res.json();
+            if (!this.newOrderedBy && this.state.default_ordered_by) {
+              this.newOrderedBy = this.state.default_ordered_by;
+            }
           }
         },
         async addItem() {
@@ -680,7 +706,7 @@
                 shipping_jpy: Number(this.newShippingJpy) || 0,
                 ordered_date: this.newOrderedDate || '',
                 payment_deadline: this.newDeadline || null,
-                ordered_by: this.newOrderedBy || 'Summer',
+                ordered_by: this.newOrderedBy || '',
                 status: this.newStatus || 'Pre-Ordered',
                 transit_days_min: Number(this.newTransitMin) || 7,
                 transit_days_max: Number(this.newTransitMax) || 21,
@@ -689,8 +715,9 @@
             });
             if (!res.ok) {
               const err = await res.json().catch(() => ({}));
-              alert('400 Error: ' + (err.detail || 'Failed to index item'));
+              alert('Error: ' + (err.detail || 'Failed to index item'));
             } else {
+              const data = await res.json().catch(() => ({}));
               this.newUrl = '';
               this.newShippingJpy = 0;
               this.newOrderedDate = '';
@@ -698,6 +725,9 @@
               this.newStatus = 'Pre-Ordered';
               await this.loadState();
               this.flashSaved();
+              if (data.warnings && data.warnings.length) {
+                alert('Saved, but check this:\n- ' + data.warnings.join('\n- '));
+              }
             }
           } catch (e) {
             alert('Network error: ' + e.message);
@@ -733,7 +763,11 @@
               const err = await res.json().catch(() => ({}));
               alert('Sync Error: ' + (err.detail || 'Could not sync item'));
             } else {
+              const data = await res.json().catch(() => ({}));
               this.flashSaved();
+              if (data.warnings && data.warnings.length) {
+                alert('Synced, but check this:\n- ' + data.warnings.join('\n- '));
+              }
             }
             await this.loadState();
           } finally {

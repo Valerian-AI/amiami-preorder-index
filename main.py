@@ -1,6 +1,9 @@
 import asyncio
+import logging
+import re
 import sqlite3
 import sys
+from contextlib import asynccontextmanager
 
 if sys.platform.startswith("win"):
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
@@ -15,24 +18,38 @@ from fastapi.templating import Jinja2Templates
 import httpx
 from pydantic import BaseModel
 
-from database import DB_PATH, get_connection, init_db
+from config import DEFAULT_ORDERED_BY, FX_API_URL
+from database import DB_PATH, get_connection, init_db, normalize_month
 from scraper import fetch_amiami_item, parse_release_date
+
+logger = logging.getLogger("amiami")
 
 BASE_DIR = Path(__file__).parent
 BACKUPS_DIR = BASE_DIR / "backups"
 BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="AmiAmi Pre-Order Tracker")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    await get_fx_rates(force_refresh=True)
+    yield
+
+
+app = FastAPI(title="AmiAmi Pre-Order Tracker", lifespan=lifespan)
 
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
+# Fallback rates are used only until the first successful live fetch (fetched_at stays None).
 FX_CACHE: dict = {
     "fetched_at": None,
     "jpy_to_gbp": 0.00476,
     "gbp_to_mxn": 25.5,
     "jpy_to_mxn": 0.121,
 }
+FX_REFRESH_AFTER = timedelta(hours=6)
+FX_STALE_AFTER = timedelta(hours=24)
 
 PAID_STATUSES = {"Paid", "Shipped", "Delivered"}
 
@@ -43,7 +60,7 @@ class AddItemRequest(BaseModel):
     payment_deadline: Optional[str] = None
     transit_days_min: int = 7
     transit_days_max: int = 21
-    ordered_by: str = "Summer"
+    ordered_by: str = ""
     order_month: str = ""
     ordered_date: str = ""
     order_number: str = ""
@@ -75,20 +92,14 @@ async def get_fx_rates(force_refresh: bool = False) -> dict:
     if (
         not force_refresh
         and FX_CACHE["fetched_at"] is not None
-        and (now - FX_CACHE["fetched_at"]) < timedelta(hours=6)
+        and (now - FX_CACHE["fetched_at"]) < FX_REFRESH_AFTER
     ):
         return FX_CACHE
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            r1 = await client.get(
-                "https://api.frankfurter.app/latest",
-                params={"from": "JPY", "to": "GBP,MXN"},
-            )
-            r2 = await client.get(
-                "https://api.frankfurter.app/latest",
-                params={"from": "GBP", "to": "MXN"},
-            )
+            r1 = await client.get(FX_API_URL, params={"from": "JPY", "to": "GBP,MXN"})
+            r2 = await client.get(FX_API_URL, params={"from": "GBP", "to": "MXN"})
             if r1.status_code == 200 and r2.status_code == 200:
                 d1 = r1.json().get("rates", {})
                 d2 = r2.json().get("rates", {})
@@ -103,10 +114,21 @@ async def get_fx_rates(force_refresh: bool = False) -> dict:
                         "jpy_to_mxn": chained_jpy_mxn,
                     }
                 )
-    except Exception:
-        pass
+            else:
+                logger.warning(
+                    "Exchange-rate request failed (HTTP %s / %s); keeping previous rates.",
+                    r1.status_code,
+                    r2.status_code,
+                )
+    except Exception as exc:
+        logger.warning("Could not refresh exchange rates (%s); keeping previous rates.", exc)
 
     return FX_CACHE
+
+
+def fx_is_stale(fx: dict) -> bool:
+    fetched = fx["fetched_at"]
+    return fetched is None or (datetime.now(timezone.utc) - fetched) > FX_STALE_AFTER
 
 
 def convert_jpy(amount_jpy: float, fx: dict) -> dict:
@@ -117,6 +139,15 @@ def convert_jpy(amount_jpy: float, fx: dict) -> dict:
         "gbp": gbp,
         "mxn": mxn,
     }
+
+
+def order_year(item: dict) -> Optional[int]:
+    """Year an order belongs to: from order_month (YYYY-MM), else from ordered_date."""
+    for key in ("order_month", "ordered_date"):
+        value = (item.get(key) or "").strip()
+        if re.match(r"^\d{4}", value):
+            return int(value[:4])
+    return None
 
 
 def enrich_item(row: dict, fx: dict) -> dict:
@@ -162,7 +193,7 @@ def enrich_item(row: dict, fx: dict) -> dict:
         "order_month": row.get("order_month") or "",
         "clean_order_month": clean_order_month,
         "ordered_date": row.get("ordered_date") or "",
-        "ordered_by": row.get("ordered_by") or "Summer",
+        "ordered_by": row.get("ordered_by") or DEFAULT_ORDERED_BY,
         "notes": row.get("notes") or "",
         "status": status,
         "is_paid": status in PAID_STATUSES,
@@ -176,19 +207,17 @@ def enrich_item(row: dict, fx: dict) -> dict:
     }
 
 
-@app.on_event("startup")
-async def startup_event() -> None:
-    init_db()
-    await get_fx_rates(force_refresh=True)
-
-
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     return templates.TemplateResponse(request=request, name="index.html")
 
 
 @app.get("/api/state")
-async def get_state(refresh_fx: bool = False, unpaid_only: bool = False):
+async def get_state(
+    refresh_fx: bool = False,
+    unpaid_only: bool = False,
+    year: Optional[int] = None,
+):
     fx = await get_fx_rates(force_refresh=refresh_fx)
     with get_connection() as conn:
         rows = [dict(r) for r in conn.execute("SELECT * FROM items ORDER BY id DESC").fetchall()]
@@ -225,8 +254,16 @@ async def get_state(refresh_fx: bool = False, unpaid_only: bool = False):
             }
         )
 
-    yearly_jpy = sum(i["subtotal_jpy"] for i in counted_items)
-    yearly_conv = convert_jpy(yearly_jpy, fx)
+    # Years that have at least one order, for the year picker. Orders with no
+    # month/date only appear in the "all years" total.
+    available_years = sorted({y for y in (order_year(i) for i in items) if y is not None})
+
+    total_items = counted_items
+    if year is not None:
+        total_items = [i for i in counted_items if order_year(i) == year]
+
+    total_jpy = sum(i["subtotal_jpy"] for i in total_items)
+    total_conv = convert_jpy(total_jpy, fx)
 
     return {
         "fx": {
@@ -234,14 +271,20 @@ async def get_state(refresh_fx: bool = False, unpaid_only: bool = False):
             "gbp_to_mxn": fx["gbp_to_mxn"],
             "jpy_to_mxn": round(fx["jpy_to_mxn"], 4),
             "fetched_at": fx["fetched_at"].isoformat() if fx["fetched_at"] else None,
+            "stale": fx_is_stale(fx),
         },
+        "default_ordered_by": DEFAULT_ORDERED_BY,
+        "available_years": available_years,
+        "selected_year": year,
         "monthly_totals": monthly_totals,
+        # Key name kept for the dashboard; it is the total for the selected year,
+        # or for all years when no year is selected.
         "yearly_totals": {
-            "active_count": len(counted_items),
+            "active_count": len(total_items),
             "total_count": len(items),
-            "jpy": yearly_conv["jpy"],
-            "gbp": yearly_conv["gbp"],
-            "mxn": yearly_conv["mxn"],
+            "jpy": total_conv["jpy"],
+            "gbp": total_conv["gbp"],
+            "mxn": total_conv["mxn"],
         },
         "items": items,
     }
@@ -275,9 +318,12 @@ async def add_item(payload: AddItemRequest):
         msg = str(exc).strip() or repr(exc)
         raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {msg}")
 
-    default_order_month = payload.order_month.strip()
+    default_order_month = normalize_month(payload.order_month)
     if not default_order_month and payload.ordered_date:
-        default_order_month = payload.ordered_date[:7]
+        default_order_month = normalize_month(payload.ordered_date[:7])
+
+    # A failed price read is stored as 0 for a brand-new item, but never overwrites a real price.
+    scraped_price = scraped["price_jpy"] or 0
 
     now_iso = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
@@ -291,10 +337,10 @@ async def add_item(payload: AddItemRequest):
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(gcode) DO UPDATE SET
-                name = excluded.name,
+                name = CASE WHEN excluded.name != excluded.gcode THEN excluded.name ELSE items.name END,
                 url = excluded.url,
                 image_filename = COALESCE(excluded.image_filename, items.image_filename),
-                price_jpy = excluded.price_jpy,
+                price_jpy = CASE WHEN excluded.price_jpy > 0 THEN excluded.price_jpy ELSE items.price_jpy END,
                 shipping_jpy = excluded.shipping_jpy,
                 payment_deadline = COALESCE(excluded.payment_deadline, items.payment_deadline),
                 release_label = COALESCE(excluded.release_label, items.release_label),
@@ -306,7 +352,7 @@ async def add_item(payload: AddItemRequest):
                 scraped["name"],
                 scraped["url"],
                 scraped["image_filename"],
-                scraped["price_jpy"],
+                scraped_price,
                 payload.shipping_jpy,
                 scraped["release_label"],
                 scraped["release_date"],
@@ -314,20 +360,21 @@ async def add_item(payload: AddItemRequest):
                 payload.transit_days_min,
                 payload.transit_days_max,
                 now_iso,
-                payload.ordered_by.strip() or "Summer",
+                payload.ordered_by.strip() or DEFAULT_ORDERED_BY,
                 default_order_month,
                 payload.ordered_date,
                 payload.order_number.strip(),
                 payload.status.strip() or "Pre-Ordered",
             ),
         )
-        conn.execute(
-            "INSERT INTO price_history (gcode, price_jpy, recorded_at) VALUES (?, ?, ?)",
-            (scraped["gcode"], scraped["price_jpy"], now_iso),
-        )
+        if scraped["price_jpy"]:
+            conn.execute(
+                "INSERT INTO price_history (gcode, price_jpy, recorded_at) VALUES (?, ?, ?)",
+                (scraped["gcode"], scraped["price_jpy"], now_iso),
+            )
         conn.commit()
 
-    return {"status": "ok", "gcode": scraped["gcode"]}
+    return {"status": "ok", "gcode": scraped["gcode"], "warnings": scraped["warnings"]}
 
 
 @app.patch("/api/items/{item_id}")
@@ -356,7 +403,9 @@ async def update_item(item_id: int, payload: UpdateItemRequest):
         new_min = row["transit_days_min"] if payload.transit_days_min is None else payload.transit_days_min
         new_max = row["transit_days_max"] if payload.transit_days_max is None else payload.transit_days_max
         new_order_num = row["order_number"] if payload.order_number is None else payload.order_number
-        new_order_month = row["order_month"] if payload.order_month is None else payload.order_month
+        new_order_month = (
+            row["order_month"] if payload.order_month is None else normalize_month(payload.order_month)
+        )
         new_ordered_date = row["ordered_date"] if payload.ordered_date is None else payload.ordered_date
         new_ordered_by = row["ordered_by"] if payload.ordered_by is None else payload.ordered_by
         new_notes = row["notes"] if payload.notes is None else payload.notes
@@ -410,6 +459,10 @@ async def sync_item(item_id: int, headless: bool = False):
         msg = str(exc).strip() or repr(exc)
         raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {msg}")
 
+    # Keep what we already have when the page could not be read properly.
+    new_price = scraped["price_jpy"] if scraped["price_jpy"] else row["price_jpy"]
+    new_name = scraped["name"] if scraped["name"] != row["gcode"] else row["name"]
+
     now_iso = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
         conn.execute(
@@ -421,22 +474,23 @@ async def sync_item(item_id: int, headless: bool = False):
             WHERE id = ?
             """,
             (
-                scraped["name"],
+                new_name,
                 scraped["image_filename"],
-                scraped["price_jpy"],
+                new_price,
                 scraped["release_label"],
                 scraped["release_date"],
                 now_iso,
                 item_id,
             ),
         )
-        conn.execute(
-            "INSERT INTO price_history (gcode, price_jpy, recorded_at) VALUES (?, ?, ?)",
-            (row["gcode"], scraped["price_jpy"], now_iso),
-        )
+        if scraped["price_jpy"]:
+            conn.execute(
+                "INSERT INTO price_history (gcode, price_jpy, recorded_at) VALUES (?, ?, ?)",
+                (row["gcode"], scraped["price_jpy"], now_iso),
+            )
         conn.commit()
 
-    return {"status": "ok", "price_jpy": scraped["price_jpy"]}
+    return {"status": "ok", "price_jpy": new_price, "warnings": scraped["warnings"]}
 
 
 @app.delete("/api/items/{item_id}")

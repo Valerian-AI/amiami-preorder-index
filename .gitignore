@@ -3,6 +3,9 @@
 __pycache__/
 *.py[cod]
 
+# Local settings (copy .env.example to .env)
+.env
+
 # Local database, backups, and Playwright browser profile
 amiami.db
 amiami.db-journal
