@@ -1,0 +1,16 @@
+# Virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local database, backups, and Playwright browser profile
+amiami.db
+amiami.db-journal
+amiami.db-wal
+amiami.db-shm
+backups/
+.pw-profile/
+
+# Scraped product images (optional: remove these lines if you want images on GitHub)
+static/images/*
+!static/images/.gitkeep
