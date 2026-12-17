@@ -1,92 +1,132 @@
-# AmiAmi Pre-Order Indexer
+# Figure Pre-Order Indexer
 
-Local FastAPI + SQLite dashboard for tracking AmiAmi figure pre-orders, shipping estimates, payment deadlines, order statuses, and multi-currency spending across **JPY**, **GBP**, and **MXN**.
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/valerianai)
+[![CI](https://github.com/Valerian-AI/amiami-preorder-index/actions/workflows/ci.yml/badge.svg)](https://github.com/Valerian-AI/amiami-preorder-index/actions/workflows/ci.yml)
 
-Everything runs on your own computer. Your orders are stored in a local SQLite file and never leave it.
+Keep track of your figure pre-orders from **AmiAmi** and **Good Smile Company** in one place:
+prices, release months, payment deadlines, order status and your spending in the currencies
+you care about. Everything runs on your own computer.
 
-> Unofficial personal tool, not affiliated with AmiAmi. It only loads a product page when you add or sync an item, one at a time.
+**Free to use and ad-free.** If it helps you, you can [leave a tip on Ko-fi](https://ko-fi.com/valerianai).
+*Español: [README.es.md](README.es.md)*
+
+![Dashboard](docs/screenshots/dashboard.png)
 
 ## Features
 
-- **Automated AmiAmi Scraping:** Indexes figure titles, product codes (`gcode`), prices, release months, and product images using Playwright with a persistent browser profile (`.pw-profile/`).
-- **Safe re-syncs:** If a page can't be read (for example a security check), the app keeps your saved price and name instead of overwriting them, and tells you what was missing.
-- **Standalone Currency Converter:** `JPY → GBP → MXN` calculator in the header. Rates come from the Frankfurter API; if they can't be fetched the header says **Offline rates (may be outdated)**.
-- **Per-Figure, Monthly & Yearly Totals:** Totals (base + shipping) on each card, totals by order month, and a **Year** picker for the bottom total (All years, or a single year), all in three currencies, with an **Unpaid Only** filter.
-- **Order Status & Custom Ledger:** Tracks status (`Pre-Ordered`, `Invoice Ready`, `Paid`, `Shipped`, `Delivered`), AmiAmi order numbers, order dates, custom titles, and notes directly in SQLite (`amiami.db`). Order months are stored as `YYYY-MM` so they sort correctly.
-- **One-Click Database Backup:** Downloads a timestamped SQLite snapshot (`amiami_backup_YYYY-MM-DD_HH-MM-SS.db`) via `/api/backup` while saving a local copy to `backups/`.
+- **Two shops:** paste an AmiAmi or Good Smile Company product link and the app reads the name,
+  price, release month and picture.
+- **Your own currencies:** prices are kept in yen and converted into up to three currencies you
+  choose (USD, EUR, GBP, MXN, CAD, and about 25 more). Exchange rates come from the free
+  [Frankfurter](https://frankfurter.dev) service; offline, the last known rates are used and the
+  app says so.
+- **Price history:** every price change is recorded. Open the chart on any card to see how the
+  price moved, and spot drops at a glance.
+- **Payment reminders:** a banner shows payments that are due soon or overdue. You can also turn on
+  desktop notifications, or download a calendar file (.ics) with all deadlines and let your
+  calendar app remind you, even when this app is closed.
+- **Ledger and totals:** status, order number, order month, deadlines, notes, per-month totals and
+  a grand or per-year total, with an "unpaid only" filter.
+- **English and Spanish**, switchable at any time.
+- **Private:** no account, no ads, no tracking. Your orders stay in a file on your computer.
+- **Backup** button for your database.
 
-## Requirements
+| Price history | Settings |
+| --- | --- |
+| ![Price history](docs/screenshots/price-history.png) | ![Settings](docs/screenshots/settings.png) |
 
-- Python 3.12 or newer (the versions pinned in `requirements.txt` need it; check with `python --version`)
-- Windows is the setup this project was built on. The app is plain Python, so macOS/Linux should work too with the equivalent commands (see the note below).
+## Download (Windows)
 
-## Setup & Running (Windows)
+1. Go to the [latest release](https://github.com/Valerian-AI/amiami-preorder-index/releases/latest)
+   and download **FigurePreOrderIndexer.exe**.
+2. Double-click it. A window opens and your browser shows the app. Keep the window open while you
+   use the app; close it to quit.
 
-1. **Create and activate a virtual environment:**
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
-   If PowerShell blocks the script, run `Set-ExecutionPolicy -Scope Process Bypass` first, or use `.venv\Scripts\activate.bat` in Command Prompt.
+You need Windows 10 or 11 with **Microsoft Edge** (already installed) or Google Chrome.
 
-2. **Install the dependencies:**
-   ```powershell
-   pip install -r requirements.txt
-   ```
+> **Windows may warn you the first time.** The program is not code-signed (certificates cost money),
+> so SmartScreen can show "Windows protected your PC". Click **More info**, then **Run anyway**.
+> Some antivirus tools also distrust new unsigned programs; this is a common false alarm. To check
+> the download, compare its SHA-256 with `SHA256SUMS.txt` from the same release
+> (`Get-FileHash FigurePreOrderIndexer.exe` in PowerShell).
 
-3. **Download the browser Playwright uses (one time):**
-   ```powershell
-   playwright install chromium
-   ```
-
-4. **Start the app:**
-   ```powershell
-   uvicorn main:app --host 127.0.0.1 --port 8000
-   ```
-   or double-click `start.bat` (it also opens your browser).
-
-5. Open <http://127.0.0.1:8000>.
-
-**macOS / Linux:** activate with `source .venv/bin/activate`, then use the same `pip`, `playwright` and `uvicorn` commands. `start.bat` is Windows-only.
+Your data is stored in `%LOCALAPPDATA%\FigurePreOrderIndexer`. Use the **Backup** button before
+updating, and replace the `.exe` with the newer one to update.
 
 ## Using it
 
-1. Paste an AmiAmi product URL (for example `https://www.amiami.com/eng/detail/?gcode=FIGURE-123456`), add your estimated shipping and order details, and click **Index Item**.
-2. A Chromium window opens to load the page. Leave it open until it closes by itself.
-3. If AmiAmi shows a security check, complete it in that window and try again. The browser profile in `.pw-profile/` remembers it for next time. Don't run the browser hidden (headless) for this reason.
-4. Use **Sync** on a card to refresh price and release month later. A price history is kept in the database.
-
-If a price, name or release month can't be read, you'll get a message saying so. You can edit those fields by hand in the ledger table.
-
-## Settings
-
-Optional settings go in a local `.env` file, which git ignores. Copy `.env.example` to `.env` and edit it:
-
-| Setting | What it does | Default |
-| --- | --- | --- |
-| `AMIAMI_DEFAULT_ORDERED_BY` | Name pre-filled in the "Ordered By" field | `Me` |
-| `AMIAMI_FX_API_URL` | Exchange-rate endpoint | `https://api.frankfurter.app/latest` |
-
-## Your data
-
-- `amiami.db` (your orders), `backups/`, `.pw-profile/` (browser session) and `.env` are listed in `.gitignore`, so they are not uploaded to GitHub.
-- Downloaded product images in `static/images/` are also ignored. Remove that line from `.gitignore` if you want them in the repo.
-- Use the backup button before upgrading or moving the project.
-
-## Project layout
-
-| File | Purpose |
-| --- | --- |
-| `main.py` | FastAPI app and API routes |
-| `scraper.py` | Playwright scraper and page parsing |
-| `database.py` | SQLite schema, migrations and month normalization |
-| `config.py` | Settings (`.env` support) |
-| `templates/index.html` | Dashboard (Alpine.js + Tailwind from CDN) |
-| `start.bat` | Windows launcher |
+1. Paste a product link and click **Index item**.
+   - **AmiAmi:** a browser window opens to load the page. Leave it until it closes by itself. If
+     AmiAmi shows a security check, complete it in that window and try again. The browser
+     remembers it for next time.
+   - **Good Smile Company:** read in the background; a browser window only opens if the page
+     cannot be read otherwise.
+2. Fill in shipping, order date and payment deadline if you know them. For Good Smile Company the
+   deadline is pre-filled with an *estimate* (cards are charged about 2 to 3 weeks before
+   shipping); edit it when you know the real date.
+3. Click **Sync** on a card from time to time to refresh the price and release month. If a page
+   cannot be read, your saved values are kept and you are told what was missing.
+4. Open **Settings** to choose language, currencies and reminders.
 
 ## Troubleshooting
 
-- **"Virtual environment not found":** run steps 1 to 3 above once in this folder.
-- **Playwright says the browser is missing:** run `playwright install chromium`.
-- **Price shows 0 or the name is just the product code:** the page layout may have changed or a security check blocked it. Sync again with the browser visible, or fill the fields in by hand.
-- **Header says "Offline rates":** the exchange-rate service couldn't be reached. Totals use the last known (or built-in) rates until it can.
+- **"No supported browser was found":** install Microsoft Edge or Google Chrome. To test it, open
+  Command Prompt in the folder with the program and run `FigurePreOrderIndexer.exe --check-browser`.
+- **The shop shows a security check:** complete it in the browser window that opened, then try again.
+- **The page cannot be reached from another device:** on purpose, the app only answers on the
+  computer it runs on.
+- **Something else:** run `FigurePreOrderIndexer.exe --self-test` and include its output when you
+  report the problem.
+
+## Known limits
+
+- Prices and dates come from the shops' web pages, so a redesign can break reading them. The app
+  warns you instead of guessing. Please report problems in the
+  [issues](https://github.com/Valerian-AI/amiami-preorder-index/issues).
+- Good Smile Company pages are read as the Japanese store shows them (prices in yen, shipping
+  month rather than an exact day).
+- Reminders only pop up while the app is open. The calendar file works anytime.
+- Windows only for now; macOS and Linux users can run it from source (below).
+
+## Run from source (developers, macOS, Linux)
+
+Python 3.12 or newer is required.
+
+```
+python -m venv .venv
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+python launcher.py
+```
+
+On Linux/macOS, Microsoft Edge is not assumed: set `FPI_BROWSER=chrome`, or run
+`playwright install chromium` once, or point `FPI_BROWSER_PATH` at a Chromium-based browser.
+See `.env.example` for all advanced options.
+
+Useful commands:
+
+```
+pip install -r requirements-dev.txt
+python -m pytest -m "not e2e"          # tests
+playwright install chromium && python -m pytest -m e2e    # browser tests
+python -m ruff check .                 # lint
+npm install && npm run build:css       # rebuild static/css/app.css after changing styles
+python tools/make_screenshots.py       # regenerate docs/screenshots from fake demo data
+build_exe.bat                          # build dist\FigurePreOrderIndexer.exe on Windows
+```
+
+Releases are built by GitHub Actions: pushing a tag such as `v2.0.0` runs the tests, builds the
+Windows program, smoke-tests it and attaches it to a release.
+
+## Privacy
+
+No accounts, no analytics, no ads. The only internet traffic is the shop pages you ask it to load
+and the exchange-rate lookup. Your orders never leave your computer. The app only accepts
+requests from the computer it runs on.
+
+## License
+
+Free to use, **not open source**. See [LICENSE](LICENSE): you may use the program freely, but you
+may not copy, redistribute or modify it. Third-party components are listed in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). This is an unofficial tool, not affiliated
+with AmiAmi or Good Smile Company.

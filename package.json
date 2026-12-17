@@ -1,0 +1,11 @@
+{
+  "name": "figure-preorder-indexer-assets",
+  "private": true,
+  "description": "Only used to rebuild static/css/app.css. The app itself needs no Node.js.",
+  "scripts": {
+    "build:css": "tailwindcss -c tailwind.config.js -i static/css/src.css -o static/css/app.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}

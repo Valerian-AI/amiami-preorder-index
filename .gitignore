@@ -1,19 +1,27 @@
-# Virtual environment
+# Virtual environment and caches
 .venv/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.ruff_cache/
 
 # Local settings (copy .env.example to .env)
 .env
 
-# Local database, backups, and Playwright browser profile
+# Your data: orders, backups, images and the saved browser session
 amiami.db
 amiami.db-journal
 amiami.db-wal
 amiami.db-shm
 backups/
+images/
 .pw-profile/
 
-# Scraped product images (optional: remove these lines if you want images on GitHub)
+# Images saved by older versions (kept so upgrades still find them)
 static/images/*
 !static/images/.gitkeep
+
+# Build output
+build/
+dist/
+node_modules/

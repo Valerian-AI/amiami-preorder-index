@@ -1,545 +1,327 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ lang }}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AmiAmi Pre-Order Indexer</title>
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.5/dist/cdn.min.js"></script>
+  <title>{{ strings['app.title'] }}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/img/favicon.svg" />
+  <link rel="stylesheet" href="/static/css/app.css?v={{ app.version }}" />
+  <script>
+    window.FPI_LANG = {{ lang|tojson }};
+    window.FPI_STRINGS = {{ strings|tojson }};
+  </script>
+  <script defer src="/static/js/app.js?v={{ app.version }}"></script>
+  <script defer src="/static/js/alpine.min.js"></script>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen p-6" x-data="trackerApp()" x-init="loadState()">
-  <div class="max-w-[1440px] mx-auto space-y-8">
-    <!-- Top Currency Converter & Backup Controls -->
-    <header class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-3">
-        <div>
-          <h1 class="text-2xl font-bold tracking-tight">AmiAmi Pre-Order Indexer</h1>
-          <p class="text-xs text-slate-400 mt-0.5">
-            <span :class="state.fx.stale ? 'text-amber-400' : ''" x-text="state.fx.stale ? 'Offline rates (may be outdated):' : 'Live Rates:'"></span> 1 JPY = <span class="text-slate-200 font-medium" x-text="state.fx.jpy_to_gbp"></span> GBP
-            · 1 GBP = <span class="text-slate-200 font-medium" x-text="state.fx.gbp_to_mxn"></span> MXN
-            · Effective 1 JPY = <span class="text-emerald-300 font-medium" x-text="state.fx.jpy_to_mxn"></span> MXN
-          </p>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-3 sm:p-6" x-data="app()" x-init="init()" x-cloak>
+  <noscript><p class="p-6 text-center">JavaScript is required.</p></noscript>
+
+  <div class="max-w-[1440px] mx-auto space-y-6">
+
+    <!-- ===================================================== Header -->
+    <header class="panel p-4 sm:p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-4">
+        <div class="flex items-center gap-3">
+          <img src="/static/img/favicon.svg" alt="" class="h-11 w-11 rounded-xl" />
+          <div>
+            <h1 class="text-2xl font-bold tracking-tight" x-text="t('app.title')"></h1>
+            <p class="text-xs text-slate-400 mt-0.5" x-text="t('app.subtitle', { shops: shopsText() })"></p>
+          </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2.5">
-          <span
-            x-show="savedBadge"
-            x-transition
-            class="text-xs bg-emerald-950 text-emerald-300 border border-emerald-700/60 px-2.5 py-1 rounded-full"
-          >
-            Saved to DB
-          </span>
-          <a
-            href="/api/backup"
-            class="px-3.5 py-2 bg-emerald-900/70 hover:bg-emerald-800 text-emerald-100 border border-emerald-700/60 rounded-lg text-xs font-medium transition"
-          >
-            Backup DB
-          </a>
-          <button
-            type="button"
-            @click="loadState(true)"
-            :disabled="loading"
-            class="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 rounded-lg text-xs font-medium transition"
-          >
-            Refresh FX Rates
-          </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <span x-show="savedBadge" x-transition class="text-xs bg-emerald-950 text-emerald-300 border border-emerald-700/60 px-2.5 py-1 rounded-full" x-text="t('saved')"></span>
+          <div class="flex rounded-lg overflow-hidden border border-slate-700" role="group" :aria-label="t('settings.language')">
+            <button type="button" @click="setLanguage('en')" class="px-2.5 py-1.5 text-xs font-medium transition" :class="state.settings.language === 'en' ? 'bg-indigo-600 text-white' : 'bg-slate-800 hover:bg-slate-700'" :aria-pressed="state.settings.language === 'en'">EN</button>
+            <button type="button" @click="setLanguage('es')" class="px-2.5 py-1.5 text-xs font-medium transition" :class="state.settings.language === 'es' ? 'bg-indigo-600 text-white' : 'bg-slate-800 hover:bg-slate-700'" :aria-pressed="state.settings.language === 'es'">ES</button>
+          </div>
+          <a href="/api/calendar.ics" class="btn btn-ghost" :title="t('btn.calendar_help')" x-text="t('btn.calendar')"></a>
+          <a href="/api/backup" class="btn bg-emerald-900/70 hover:bg-emerald-800 text-emerald-100 border border-emerald-700/60" x-text="t('btn.backup')"></a>
+          <button type="button" @click="loadState(true)" :disabled="loading" class="btn btn-ghost" x-text="t('btn.refresh_rates')"></button>
+          <button type="button" @click="openSettings()" class="btn btn-accent" x-text="t('btn.settings')"></button>
+          <a :href="state.app.kofi" target="_blank" rel="noopener noreferrer" class="btn btn-kofi" x-text="'☕ ' + t('btn.kofi')"></a>
         </div>
       </div>
 
-      <!-- Standalone Currency Converter Bar -->
-      <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+      <p class="text-xs text-slate-400">
+        <span :class="fxStale ? 'text-amber-400' : ''" x-text="fxText().label + ':'"></span>
+        <span class="text-slate-200 font-medium" x-text="fxText().rates"></span>
+      </p>
+
+      <!-- Converter -->
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
         <div class="md:col-span-4">
-          <label class="block text-xs uppercase tracking-wider text-slate-400 mb-1">Currency Converter (Amount in JPY)</label>
-          <input
-            type="number"
-            min="0"
-            step="any"
-            x-model.number="converterJpy"
-            placeholder="Enter JPY amount..."
-            class="w-full bg-slate-950 border border-slate-700 focus:border-indigo-500 outline-none rounded-lg px-3.5 py-2 text-base font-semibold text-amber-300"
-          />
+          <label class="label uppercase tracking-wider" for="converter" x-text="t('converter.title')"></label>
+          <input id="converter" type="number" min="0" step="any" x-model.number="converterJpy" :placeholder="t('converter.placeholder')" class="field text-base font-semibold text-amber-300" />
         </div>
-        <div class="md:col-span-4 bg-slate-950/80 border border-slate-800 rounded-lg px-4 py-2.5">
-          <div class="text-[11px] uppercase tracking-wider text-slate-400">Converted to GBP</div>
-          <div class="text-xl font-bold text-sky-400 mt-0.5" x-text="'£' + convertedGbp().toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></div>
-        </div>
-        <div class="md:col-span-4 bg-slate-950/80 border border-slate-800 rounded-lg px-4 py-2.5">
-          <div class="text-[11px] uppercase tracking-wider text-slate-400">Converted to MXN</div>
-          <div class="text-xl font-bold text-emerald-400 mt-0.5" x-text="'$' + convertedMxn().toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' MXN'"></div>
+        <div class="md:col-span-8 flex flex-wrap gap-3" x-show="currencies.length">
+          <template x-for="(cur, idx) in currencies" :key="'conv-' + cur">
+            <div class="stat px-4 py-2.5 flex-1 min-w-[9rem]">
+              <div class="text-[11px] uppercase tracking-wider text-slate-400" x-text="t('converter.to', { cur })"></div>
+              <div class="text-xl font-bold mt-0.5" :class="currencyColor(idx)" x-text="money(convertedJpy(cur), cur)"></div>
+            </div>
+          </template>
         </div>
       </div>
     </header>
 
-    <!-- Add Item Form -->
-    <form @submit.prevent="addItem" class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+    <!-- ===================================================== Payment reminders -->
+    <section x-show="state.reminders.length" x-cloak class="panel border-amber-700/50 bg-amber-950/20 p-4" aria-live="polite">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <h2 class="text-sm font-semibold text-amber-200" x-text="'⏰ ' + t('reminders.title')"></h2>
+        <a href="/api/calendar.ics" class="text-xs text-amber-300 hover:underline" x-text="t('btn.calendar')"></a>
+      </div>
+      <ul class="space-y-1">
+        <template x-for="r in state.reminders" :key="'rem-' + r.id">
+          <li class="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span class="font-medium" x-text="r.name"></span>
+            <span class="text-xs flex items-center gap-3">
+              <span class="text-slate-300" x-text="yen(r.subtotal_jpy)"></span>
+              <span class="text-slate-400" x-text="fmtDate(r.payment_deadline)"></span>
+              <span class="font-semibold" :class="reminderClass(r)" x-text="reminderText(r)"></span>
+            </span>
+          </li>
+        </template>
+      </ul>
+    </section>
+
+    <!-- ===================================================== Add item -->
+    <form @submit.prevent="addItem()" class="panel p-4 space-y-3">
       <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
         <div class="md:col-span-4">
-          <label class="block text-xs text-slate-400 mb-1">AmiAmi Product URL</label>
-          <input
-            type="url"
-            required
-            x-model="newUrl"
-            placeholder="https://www.amiami.com/eng/detail/?gcode=FIGURE-..."
-            class="w-full bg-slate-950 border border-slate-700 focus:border-indigo-500 outline-none rounded-lg px-3 py-2 text-sm"
-          />
+          <label class="label" for="new-url" x-text="t('add.url_label')"></label>
+          <input id="new-url" type="text" inputmode="url" required x-model="newUrl" :placeholder="t('add.url_placeholder')" autocomplete="off" class="field" />
+          <p class="mt-1 text-[11px]" x-show="detectedShop()">
+            <span x-show="detectedShop() && detectedShop().ok" class="text-emerald-400" x-text="t('add.detected', { shop: detectedShop() ? detectedShop().label : '' })"></span>
+            <span x-show="detectedShop() && !detectedShop().ok" class="text-amber-400" x-text="t('add.unsupported', { shops: shopsText() })"></span>
+          </p>
         </div>
         <div class="md:col-span-2">
-          <label class="block text-xs text-slate-400 mb-1">Est. Shipping (JPY)</label>
-          <input
-            type="number"
-            min="0"
-            x-model.number="newShippingJpy"
-            placeholder="0"
-            class="w-full bg-slate-950 border border-slate-700 focus:border-indigo-500 outline-none rounded-lg px-3 py-2 text-sm"
-          />
+          <label class="label" for="new-ship" x-text="t('add.shipping')"></label>
+          <input id="new-ship" type="number" min="0" x-model.number="newShipping" placeholder="0" class="field" />
         </div>
         <div class="md:col-span-2">
-          <label class="block text-xs text-slate-400 mb-1">Date Ordered</label>
-          <input
-            type="date"
-            x-model="newOrderedDate"
-            class="w-full bg-slate-950 border border-slate-700 focus:border-indigo-500 outline-none rounded-lg px-3 py-2 text-sm"
-          />
+          <label class="label" for="new-date" x-text="t('add.date_ordered')"></label>
+          <input id="new-date" type="date" x-model="newOrderedDate" class="field" />
         </div>
         <div class="md:col-span-2">
-          <label class="block text-xs text-slate-400 mb-1">Order Status</label>
-          <select
-            x-model="newStatus"
-            class="w-full bg-slate-950 border border-slate-700 focus:border-indigo-500 outline-none rounded-lg px-3 py-2 text-sm"
-          >
-            <template x-for="st in statusOptions" :key="'new-st-' + st">
-              <option :value="st" x-text="st"></option>
-            </template>
+          <label class="label" for="new-status" x-text="t('add.status')"></label>
+          <select id="new-status" x-model="newStatus" class="field">
+            <template x-for="st in state.statuses" :key="'new-st-' + st"><option :value="st" x-text="statusLabel(st)"></option></template>
           </select>
         </div>
         <div class="md:col-span-2 flex flex-col justify-end">
-          <button
-            type="submit"
-            :disabled="loading"
-            class="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg px-4 py-2 text-sm font-semibold transition"
-          >
-            <span x-text="loading ? 'Indexing...' : 'Index Item'"></span>
-          </button>
+          <button type="submit" :disabled="loading" class="btn btn-primary w-full py-2.5 text-sm" x-text="loading ? t('add.submitting') : t('add.submit')"></button>
         </div>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-        <span>Transit window: <span x-text="newTransitMin"></span>–<span x-text="newTransitMax"></span> days after release</span>
+        <span x-text="t('add.transit', { min: newTransitMin, max: newTransitMax })"></span>
         <div class="flex flex-wrap items-center gap-3">
-          <label class="flex items-center gap-1.5">
-            <span>Pay Deadline:</span>
-            <input
-              type="date"
-              x-model="newDeadline"
-              class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200"
-            />
-          </label>
-          <label class="flex items-center gap-1.5">
-            <span>Ordered By:</span>
-            <input
-              type="text"
-              x-model="newOrderedBy"
-              class="w-24 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200"
-            />
-          </label>
-          <label class="flex items-center gap-1.5">
-            <span>Min Days:</span>
-            <input
-              type="number"
-              min="0"
-              x-model.number="newTransitMin"
-              class="w-14 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200"
-            />
-          </label>
-          <label class="flex items-center gap-1.5">
-            <span>Max Days:</span>
-            <input
-              type="number"
-              min="1"
-              x-model.number="newTransitMax"
-              class="w-14 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200"
-            />
-          </label>
+          <label class="flex items-center gap-1.5"><span x-text="t('add.deadline')"></span>
+            <input type="date" x-model="newDeadline" class="cell !w-auto" /></label>
+          <label class="flex items-center gap-1.5"><span x-text="t('add.ordered_by')"></span>
+            <input type="text" x-model="newOrderedBy" class="cell !w-24" /></label>
+          <label class="flex items-center gap-1.5"><span x-text="t('add.min_days')"></span>
+            <input type="number" min="0" x-model.number="newTransitMin" class="cell !w-14" /></label>
+          <label class="flex items-center gap-1.5"><span x-text="t('add.max_days')"></span>
+            <input type="number" min="0" x-model.number="newTransitMax" class="cell !w-14" /></label>
         </div>
       </div>
+      <p x-show="loading" class="text-[11px] text-slate-500" x-text="t('add.browser_hint')"></p>
     </form>
 
-    <!-- 1. Figure Cards Grid -->
+    <!-- ===================================================== Cards -->
     <section class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-lg font-semibold text-slate-200">Figure Cards</h2>
+        <h2 class="text-lg font-semibold text-slate-200" x-text="t('cards.title')"></h2>
         <div class="flex items-center gap-3">
-          <select
-            x-model="statusFilter"
-            class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200 outline-none focus:border-indigo-500"
-          >
-            <option value="ALL">All Statuses</option>
-            <template x-for="st in statusOptions" :key="'filter-st-' + st">
-              <option :value="st" x-text="st"></option>
-            </template>
+          <select x-model="statusFilter" :aria-label="t('add.status')" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200 outline-none focus:border-indigo-500">
+            <option value="ALL" x-text="t('cards.all_statuses')"></option>
+            <template x-for="st in state.statuses" :key="'filter-st-' + st"><option :value="st" x-text="statusLabel(st)"></option></template>
           </select>
-          <span class="text-xs text-slate-400" x-text="filteredCardItems().length + ' shown'"></span>
+          <span class="text-xs text-slate-400" x-text="t('cards.shown', { n: filteredCardItems().length })"></span>
         </div>
       </div>
 
-      <div x-show="!state.items || state.items.length === 0" class="bg-slate-900/60 border border-dashed border-slate-800 rounded-xl p-10 text-center text-slate-400 text-sm">
-        No AmiAmi pre-orders indexed yet. Paste a product URL above and click <strong class="text-slate-200">Index Item</strong> to get started.
-      </div>
+      <div x-show="loaded && state.items.length === 0" x-cloak class="bg-slate-900/60 border border-dashed border-slate-800 rounded-xl p-10 text-center text-slate-400 text-sm" x-text="t('cards.empty')"></div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         <template x-for="item in filteredCardItems()" :key="'card-' + item.id">
-          <div
-            class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between transition"
-            :class="!item.is_active ? 'opacity-55' : ''"
-          >
+          <article class="panel overflow-hidden flex flex-col justify-between transition" :class="!item.is_active ? 'opacity-55' : ''">
             <div>
               <div class="relative">
                 <a :href="item.url" target="_blank" rel="noopener noreferrer" class="block bg-slate-950 h-52 flex items-center justify-center overflow-hidden group">
-                  <img
-                    :src="item.image_filename ? '/static/images/' + item.image_filename : placeholder(400, 260, 'No image')"
-                    :alt="item.display_name"
-                    class="w-full h-full object-contain group-hover:scale-105 transition duration-200"
-                  />
+                  <img :src="item.image_url || placeholder(400, 260, t('card.image_none'))" :alt="item.display_name" loading="lazy" class="w-full h-full object-contain group-hover:scale-105 transition duration-200" />
                 </a>
-                <!-- Order Status Badge Overlay -->
-                <span
-                  class="absolute top-2.5 right-2.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border shadow-sm"
-                  :class="statusBadgeClass(item.status)"
-                  x-text="item.status"
-                ></span>
+                <span class="absolute top-2.5 right-2.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border shadow-sm" :class="statusClass(item.status)" x-text="statusLabel(item.status)"></span>
+                <span class="absolute top-2.5 left-2.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border shadow-sm" :class="vendorClass(item.vendor)" x-text="item.vendor_label"></span>
               </div>
 
               <div class="p-4 space-y-2.5">
                 <div class="flex items-center justify-between gap-2">
                   <a :href="item.url" target="_blank" rel="noopener noreferrer" class="text-xs font-mono bg-slate-800 hover:bg-slate-700 text-indigo-300 px-2 py-0.5 rounded" x-text="item.gcode"></a>
                   <label class="flex items-center gap-1.5 text-xs cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      class="rounded accent-indigo-500"
-                      :checked="item.is_active"
-                      @change="toggleActive(item)"
-                    />
-                    <span>Include in Totals</span>
+                    <input type="checkbox" class="rounded accent-indigo-500" :checked="item.is_active" @change="toggleActive(item)" />
+                    <span x-text="t('card.include')"></span>
                   </label>
                 </div>
 
-                <h3 class="font-semibold text-sm leading-snug line-clamp-2" x-text="item.display_name"></h3>
+                <h3 class="font-semibold text-sm leading-snug line-clamp-2" :title="item.display_name" x-text="item.display_name"></h3>
 
-                <!-- Quick Status Selector right on the Card -->
                 <div class="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800/80 rounded-lg px-2.5 py-1.5">
-                  <span class="text-[11px] text-slate-400">Order Status:</span>
-                  <select
-                    :value="item.status"
-                    @change="updateField(item.id, { status: $event.target.value })"
-                    class="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-500"
-                  >
-                    <template x-for="st in statusOptions" :key="'card-st-' + item.id + '-' + st">
-                      <option :value="st" x-text="st"></option>
-                    </template>
+                  <span class="text-[11px] text-slate-400" x-text="t('card.status')"></span>
+                  <select :value="item.status" @change="updateField(item.id, { status: $event.target.value })" class="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-500">
+                    <template x-for="st in state.statuses" :key="'card-st-' + item.id + '-' + st"><option :value="st" x-text="statusLabel(st)" :selected="st === item.status"></option></template>
                   </select>
                 </div>
 
-                <!-- Individual Figure Total in All 3 Currencies -->
-                <div class="bg-slate-950/80 border border-slate-800/90 rounded-lg p-2.5">
-                  <div class="text-[11px] uppercase tracking-wider text-slate-400">Figure Total (Item + Shipping)</div>
-                  <div class="text-base font-bold text-amber-300 mt-0.5" x-text="'¥' + Number(item.subtotal_jpy || 0).toLocaleString()"></div>
-                  <div class="text-xs font-medium mt-0.5 flex items-center gap-2">
-                    <span class="text-sky-400" x-text="'£' + Number(item.price_gbp || 0).toFixed(2)"></span>
-                    <span class="text-slate-600">·</span>
-                    <span class="text-emerald-400" x-text="'$' + Number(item.price_mxn || 0).toFixed(2) + ' MXN'"></span>
+                <div class="stat p-2.5">
+                  <div class="text-[11px] uppercase tracking-wider text-slate-400" x-text="t('card.total')"></div>
+                  <div class="flex items-baseline justify-between gap-2">
+                    <div class="text-base font-bold text-amber-300 mt-0.5" x-text="yen(item.subtotal_jpy)"></div>
+                    <button type="button" x-show="item.price_change && item.price_change.last_change" @click="openHistory(item)"
+                      class="text-[11px] font-semibold px-2 py-0.5 rounded-full border"
+                      :class="item.price_change && item.price_change.last_change < 0 ? 'bg-emerald-950 text-emerald-300 border-emerald-700/60' : 'bg-rose-950 text-rose-300 border-rose-700/60'"
+                      x-text="(item.price_change && item.price_change.last_change < 0 ? '▼ ' : '▲ ') + priceChangeText(item)"></button>
                   </div>
-                  <div class="text-[11px] text-slate-400 mt-1">
-                    Base ¥<span x-text="Number(item.price_jpy || 0).toLocaleString()"></span> + Ship ¥<span x-text="Number(item.shipping_jpy || 0).toLocaleString()"></span>
+                  <div class="text-xs font-medium mt-0.5 flex flex-wrap items-center gap-x-2">
+                    <template x-for="(cur, idx) in currencies" :key="'cc-' + item.id + cur">
+                      <span :class="currencyColor(idx)" x-text="money(item.converted[cur], cur)"></span>
+                    </template>
                   </div>
+                  <div class="text-[11px] text-slate-400 mt-1" x-text="t('card.base', { price: yen(item.price_jpy), ship: yen(item.shipping_jpy) })"></div>
                 </div>
 
                 <div class="text-xs text-slate-300 space-y-1 pt-1">
                   <div class="flex flex-wrap items-center justify-between gap-1">
                     <div>
-                      <span class="text-slate-400">Release:</span>
-                      <span class="font-medium" x-text="item.release_label || 'TBD'"></span>
-                      <span x-show="item.days_to_release !== null && item.days_to_release !== undefined" class="text-slate-400">
-                        (<span x-text="item.days_to_release"></span>d)
-                      </span>
+                      <span class="text-slate-400" x-text="t('card.release') + ':'"></span>
+                      <span class="font-medium" x-text="releaseText(item)"></span>
+                      <span x-show="item.days_to_release !== null" class="text-slate-400" x-text="'(' + daysText(item.days_to_release) + ')'"></span>
                     </div>
-                    <span x-show="item.order_month" class="text-[11px] bg-indigo-950/90 text-indigo-300 border border-indigo-800/60 px-2 py-0.5 rounded">
-                      Ordered: <span x-text="item.order_month"></span>
-                    </span>
+                    <span x-show="item.order_month" class="text-[11px] bg-indigo-950/90 text-indigo-300 border border-indigo-800/60 px-2 py-0.5 rounded" x-text="t('card.ordered', { month: fmtMonth(item.order_month) })"></span>
                   </div>
-
-                  <div x-show="item.payment_deadline" class="text-rose-300">
-                    <span class="text-slate-400">Deadline:</span>
-                    <span x-text="item.payment_deadline"></span>
-                    <span x-show="item.days_to_payment !== null && item.days_to_payment !== undefined">
-                      (<span x-text="item.days_to_payment"></span> days)
-                    </span>
+                  <div x-show="item.payment_deadline" :class="deadlineClass(item)">
+                    <span class="text-slate-400" x-text="t('card.deadline') + ':'"></span>
+                    <span x-text="fmtDate(item.payment_deadline)"></span>
+                    <span x-show="item.days_to_payment !== null" x-text="'(' + daysText(item.days_to_payment) + ')'"></span>
                   </div>
-
                   <div>
-                    <span class="text-slate-400">Est. Delivery:</span>
-                    <span x-text="item.delivery_window || 'Release date TBD'"></span>
+                    <span class="text-slate-400" x-text="t('card.delivery') + ':'"></span>
+                    <span x-text="deliveryText(item)"></span>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div class="px-4 py-3 bg-slate-950/70 border-t border-slate-800 flex items-center justify-between gap-2">
-              <a
-                :href="item.url"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-medium transition"
-              >
-                Open AmiAmi &nearr;
-              </a>
+            <div class="px-4 py-3 bg-slate-950/70 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <a :href="item.url" target="_blank" rel="noopener noreferrer" class="btn btn-ghost" x-text="t('card.open', { shop: item.vendor_label }) + ' ↗'"></a>
               <div class="flex items-center gap-2">
-                <button
-                  type="button"
-                  @click="syncItem(item.id)"
-                  :disabled="syncingId === item.id"
-                  class="px-2.5 py-1.5 bg-indigo-900/60 hover:bg-indigo-800 disabled:opacity-50 rounded-lg text-xs font-medium transition"
-                >
-                  <span x-text="syncingId === item.id ? 'Syncing...' : 'Sync'"></span>
-                </button>
-                <button
-                  type="button"
-                  @click="deleteItem(item.id)"
-                  class="px-2.5 py-1.5 bg-rose-950 hover:bg-rose-900 text-rose-200 rounded-lg text-xs font-medium transition"
-                >
-                  Remove
-                </button>
+                <button type="button" @click="openHistory(item)" class="btn btn-ghost" :title="t('card.history')" :aria-label="t('card.history')">📈</button>
+                <button type="button" @click="syncItem(item)" :disabled="syncingId === item.id" class="btn btn-accent" x-text="syncingId === item.id ? t('card.syncing') : t('card.sync')"></button>
+                <button type="button" @click="deleteItem(item)" class="btn btn-danger" x-text="t('card.remove')"></button>
               </div>
             </div>
-          </div>
+          </article>
         </template>
       </div>
     </section>
 
-    <!-- 2. Monthly Order Totals & Editable Order Ledger -->
-    <section class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden space-y-4">
+    <!-- ===================================================== Monthly totals + ledger -->
+    <section class="panel overflow-hidden space-y-4">
       <div class="p-4 pb-0 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 class="text-lg font-semibold text-slate-100">Monthly Order Totals &amp; Custom Ledger</h2>
-          <p class="text-xs text-slate-400">
-            Every month with orders sums active items in that month across JPY, GBP, and MXN. Edit statuses, dates, months, order numbers, or custom names below.
-          </p>
+          <h2 class="text-lg font-semibold text-slate-100" x-text="t('ledger.title')"></h2>
+          <p class="text-xs text-slate-400" x-text="t('ledger.desc')"></p>
         </div>
-
         <div class="flex flex-wrap items-center gap-3">
           <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5">
-            <input
-              type="checkbox"
-              class="rounded accent-indigo-500"
-              x-model="unpaidOnly"
-              @change="loadState()"
-            />
-            <span>Unpaid Only in Totals</span>
+            <input type="checkbox" class="rounded accent-indigo-500" x-model="unpaidOnly" @change="loadState()" />
+            <span x-text="t('ledger.unpaid_only')"></span>
           </label>
-
-          <div class="flex items-center gap-2">
-            <label class="text-xs text-slate-400">Filter Order Month:</label>
-            <select
-              x-model="monthFilter"
-              class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-500"
-            >
-              <option value="ALL">All Months</option>
-              <template x-for="m in availableOrderMonths()" :key="m">
-                <option :value="m" x-text="m"></option>
-              </template>
+          <label class="flex items-center gap-2 text-xs text-slate-400"><span x-text="t('ledger.filter_month')"></span>
+            <select x-model="monthFilter" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-500">
+              <option value="ALL" x-text="t('ledger.all_months')"></option>
+              <template x-for="m in availableOrderMonths()" :key="m"><option :value="m" x-text="fmtMonth(m)"></option></template>
             </select>
-          </div>
+          </label>
         </div>
       </div>
 
-      <!-- Per-Month Totals Breakdown Cards -->
       <div class="px-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <template x-for="mTotal in state.monthly_totals" :key="'m-total-' + mTotal.month">
+        <template x-for="m in state.monthly_totals" :key="'m-total-' + m.month">
           <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5">
             <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-indigo-300" x-text="mTotal.month"></span>
-              <span class="text-[11px] text-slate-400" x-text="mTotal.item_count + (mTotal.item_count === 1 ? ' item' : ' items')"></span>
+              <span class="text-xs font-semibold text-indigo-300" x-text="monthName(m.month)"></span>
+              <span class="text-[11px] text-slate-400" x-text="plural(m.item_count, 'items')"></span>
             </div>
-            <div class="text-lg font-bold text-amber-300 mt-1" x-text="'¥' + Number(mTotal.jpy || 0).toLocaleString()"></div>
-            <div class="text-xs font-medium mt-0.5 flex items-center gap-2">
-              <span class="text-sky-400" x-text="'£' + Number(mTotal.gbp || 0).toFixed(2)"></span>
-              <span class="text-slate-600">·</span>
-              <span class="text-emerald-400" x-text="'$' + Number(mTotal.mxn || 0).toFixed(2) + ' MXN'"></span>
+            <div class="text-lg font-bold text-amber-300 mt-1" x-text="yen(m.jpy)"></div>
+            <div class="text-xs font-medium mt-0.5 flex flex-wrap items-center gap-x-2">
+              <template x-for="(cur, idx) in currencies" :key="'mc-' + m.month + cur">
+                <span :class="currencyColor(idx)" x-text="money(m.converted[cur], cur)"></span>
+              </template>
             </div>
           </div>
         </template>
       </div>
 
-      <!-- Editable Ledger Table -->
       <div class="overflow-x-auto border-t border-slate-800">
         <table class="w-full text-left border-collapse text-xs">
           <thead>
             <tr class="bg-slate-950/90 text-slate-400 uppercase tracking-wider border-b border-slate-800">
-              <th class="p-3">Active</th>
-              <th class="p-3 min-w-[230px]">Item / Custom Name &amp; Link</th>
-              <th class="p-3 min-w-[135px]">Status</th>
-              <th class="p-3 min-w-[130px]">AmiAmi Order #</th>
-              <th class="p-3 min-w-[115px]">Ordered By</th>
-              <th class="p-3 min-w-[125px]">Order Month</th>
-              <th class="p-3 min-w-[135px]">Date Ordered</th>
-              <th class="p-3 min-w-[115px]">Release Month</th>
-              <th class="p-3 min-w-[135px]">Pay Deadline</th>
-              <th class="p-3 min-w-[100px]">Item (JPY)</th>
-              <th class="p-3 min-w-[100px]">Ship (JPY)</th>
-              <th class="p-3 min-w-[125px]">Item Total</th>
-              <th class="p-3 min-w-[190px]">Custom Notes</th>
-              <th class="p-3 text-right">Storefront</th>
+              <th class="p-3" x-text="t('th.active')"></th>
+              <th class="p-3 min-w-[320px]" x-text="t('th.item')"></th>
+              <th class="p-3 min-w-[160px]" x-text="t('th.status')"></th>
+              <th class="p-3 min-w-[130px]" x-text="t('th.order_no')"></th>
+              <th class="p-3 min-w-[115px]" x-text="t('th.ordered_by')"></th>
+              <th class="p-3 min-w-[125px]" x-text="t('th.order_month')"></th>
+              <th class="p-3 min-w-[135px]" x-text="t('th.date_ordered')"></th>
+              <th class="p-3 min-w-[115px]" x-text="t('th.release')"></th>
+              <th class="p-3 min-w-[135px]" x-text="t('th.deadline')"></th>
+              <th class="p-3 min-w-[100px]" x-text="t('th.item_jpy')"></th>
+              <th class="p-3 min-w-[100px]" x-text="t('th.ship_jpy')"></th>
+              <th class="p-3 min-w-[125px]" x-text="t('th.total')"></th>
+              <th class="p-3 min-w-[190px]" x-text="t('th.notes')"></th>
+              <th class="p-3 text-right" x-text="t('th.shop')"></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-800/80">
             <template x-for="item in filteredLedgerItems()" :key="'row-' + item.id">
               <tr class="hover:bg-slate-800/40 transition" :class="!item.is_active ? 'opacity-55' : ''">
-                <td class="p-3 text-center">
-                  <input
-                    type="checkbox"
-                    class="rounded accent-indigo-500 cursor-pointer"
-                    :checked="item.is_active"
-                    @change="toggleActive(item)"
-                  />
-                </td>
-
+                <td class="p-3 text-center"><input type="checkbox" class="rounded accent-indigo-500 cursor-pointer" :aria-label="t('card.include')" :checked="item.is_active" @change="toggleActive(item)" /></td>
                 <td class="p-3">
                   <div class="flex items-start gap-2.5">
                     <a :href="item.url" target="_blank" rel="noopener noreferrer" class="shrink-0">
-                      <img
-                        :src="item.image_filename ? '/static/images/' + item.image_filename : placeholder(60, 60, 'Img')"
-                        :alt="item.display_name"
-                        class="w-11 h-11 rounded object-cover bg-slate-950 border border-slate-800"
-                      />
+                      <img :src="item.image_url || placeholder(60, 60, 'Img')" :alt="item.display_name" loading="lazy" class="w-11 h-11 rounded object-cover bg-slate-950 border border-slate-800" />
                     </a>
                     <div class="w-full space-y-1">
-                      <input
-                        type="text"
-                        :value="item.custom_title || item.name"
-                        @change="updateField(item.id, { custom_title: $event.target.value })"
-                        placeholder="Custom item name..."
-                        class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs font-medium text-slate-100"
-                      />
-                      <div class="flex items-center gap-2 text-[11px] text-slate-400">
-                        <a :href="item.url" target="_blank" rel="noopener noreferrer" class="font-mono text-indigo-400 hover:underline" x-text="item.gcode"></a>
+                      <input type="text" :value="item.custom_title || item.name" @change="updateField(item.id, { custom_title: $event.target.value })" :placeholder="t('ledger.custom_name_ph')" class="cell font-medium" />
+                      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
+                        <a :href="item.url" target="_blank" rel="noopener noreferrer" class="font-mono whitespace-nowrap text-indigo-400 hover:underline" x-text="item.gcode"></a>
+                        <span class="px-1.5 rounded border whitespace-nowrap" :class="vendorClass(item.vendor)" x-text="item.vendor_label"></span>
                       </div>
                     </div>
                   </div>
                 </td>
-
-                <!-- Order Status Dropdown -->
                 <td class="p-3">
-                  <select
-                    :value="item.status"
-                    @change="updateField(item.id, { status: $event.target.value })"
-                    class="w-full rounded px-2 py-1 text-xs font-semibold border outline-none"
-                    :class="statusBadgeClass(item.status)"
-                  >
-                    <template x-for="st in statusOptions" :key="'row-st-' + item.id + '-' + st">
-                      <option :value="st" class="bg-slate-950 text-slate-100" x-text="st"></option>
-                    </template>
+                  <select :value="item.status" @change="updateField(item.id, { status: $event.target.value })" class="w-full rounded px-2 py-1 text-xs font-semibold border outline-none" :class="statusClass(item.status)">
+                    <template x-for="st in state.statuses" :key="'row-st-' + item.id + '-' + st"><option :value="st" class="bg-slate-950 text-slate-100" x-text="statusLabel(st)" :selected="st === item.status"></option></template>
                   </select>
                 </td>
-
-                <td class="p-3">
-                  <input
-                    type="text"
-                    :value="item.order_number"
-                    @change="updateField(item.id, { order_number: $event.target.value })"
-                    placeholder="e.g. 240918271"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs font-mono"
-                  />
-                </td>
-
-                <td class="p-3">
-                  <input
-                    type="text"
-                    :value="item.ordered_by"
-                    @change="updateField(item.id, { ordered_by: $event.target.value })"
-                    :placeholder="state.default_ordered_by"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
-                  />
-                </td>
-
-                <td class="p-3">
-                  <input
-                    type="month"
-                    :value="item.order_month"
-                    @change="updateField(item.id, { order_month: $event.target.value })"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
-                  />
-                </td>
-
-                <td class="p-3">
-                  <input
-                    type="date"
-                    :value="item.ordered_date"
-                    @change="updateField(item.id, { ordered_date: $event.target.value })"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
-                  />
-                </td>
-
-                <td class="p-3">
-                  <input
-                    type="text"
-                    :value="item.release_label || ''"
-                    @change="updateField(item.id, { release_label: $event.target.value })"
-                    placeholder="Jan-2027"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
-                  />
-                </td>
-
-                <td class="p-3">
-                  <input
-                    type="date"
-                    :value="item.payment_deadline || ''"
-                    @change="updateField(item.id, { payment_deadline: $event.target.value || null })"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
-                  />
-                </td>
-
-                <td class="p-3">
-                  <input
-                    type="number"
-                    min="0"
-                    :value="item.price_jpy"
-                    @change="updateField(item.id, { price_jpy: Number($event.target.value) || 0 })"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs text-amber-300 font-medium"
-                  />
-                </td>
-
-                <td class="p-3">
-                  <input
-                    type="number"
-                    min="0"
-                    :value="item.shipping_jpy"
-                    @change="updateField(item.id, { shipping_jpy: Number($event.target.value) || 0 })"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
-                  />
-                </td>
-
+                <td class="p-3"><input type="text" :value="item.order_number" @change="updateField(item.id, { order_number: $event.target.value })" :placeholder="t('ledger.order_no_ph')" class="cell font-mono" /></td>
+                <td class="p-3"><input type="text" :value="item.ordered_by" @change="updateField(item.id, { ordered_by: $event.target.value })" :placeholder="state.settings.default_ordered_by" class="cell" /></td>
+                <td class="p-3"><input type="month" :value="item.order_month" @change="updateField(item.id, { order_month: $event.target.value })" class="cell" /></td>
+                <td class="p-3"><input type="date" :value="item.ordered_date" @change="updateField(item.id, { ordered_date: $event.target.value })" class="cell" /></td>
+                <td class="p-3"><input type="text" :value="item.release_label" @change="updateField(item.id, { release_label: $event.target.value })" placeholder="Jan-2027" class="cell" /></td>
+                <td class="p-3"><input type="date" :value="item.payment_deadline" @change="updateField(item.id, { payment_deadline: $event.target.value })" class="cell" /></td>
+                <td class="p-3"><input type="number" min="0" :value="item.price_jpy" @change="updateField(item.id, { price_jpy: Math.max(0, Number($event.target.value) || 0) })" class="cell text-amber-300 font-medium" /></td>
+                <td class="p-3"><input type="number" min="0" :value="item.shipping_jpy" @change="updateField(item.id, { shipping_jpy: Math.max(0, Number($event.target.value) || 0) })" class="cell" /></td>
                 <td class="p-3 whitespace-nowrap">
-                  <div class="font-semibold text-amber-300" x-text="'¥' + Number(item.subtotal_jpy || 0).toLocaleString()"></div>
-                  <div class="text-sky-400" x-text="'£' + Number(item.price_gbp || 0).toFixed(2)"></div>
-                  <div class="text-emerald-400" x-text="'$' + Number(item.price_mxn || 0).toFixed(2) + ' MXN'"></div>
+                  <div class="font-semibold text-amber-300" x-text="yen(item.subtotal_jpy)"></div>
+                  <template x-for="(cur, idx) in currencies" :key="'rc-' + item.id + cur"><div :class="currencyColor(idx)" x-text="money(item.converted[cur], cur)"></div></template>
                 </td>
-
-                <td class="p-3">
-                  <input
-                    type="text"
-                    :value="item.notes"
-                    @change="updateField(item.id, { notes: $event.target.value })"
-                    placeholder="Shipping method, combined order, etc."
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 outline-none rounded px-2 py-1 text-xs"
-                  />
-                </td>
-
+                <td class="p-3"><input type="text" :value="item.notes" @change="updateField(item.id, { notes: $event.target.value })" :placeholder="t('ledger.notes_ph')" class="cell" /></td>
                 <td class="p-3 text-right whitespace-nowrap">
-                  <a
-                    :href="item.url"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="inline-flex items-center gap-1 px-2.5 py-1.5 bg-indigo-950 hover:bg-indigo-900 text-indigo-200 border border-indigo-800/60 rounded-lg text-xs font-medium transition"
-                  >
-                    Storefront &nearr;
-                  </a>
+                  <a :href="item.url" target="_blank" rel="noopener noreferrer" class="btn bg-indigo-950 hover:bg-indigo-900 text-indigo-200 border border-indigo-800/60" x-text="item.vendor_label + ' ↗'"></a>
                 </td>
               </tr>
             </template>
@@ -548,238 +330,154 @@
       </div>
     </section>
 
-    <!-- 3. Yearly Total at the Very Bottom (All 3 Currencies) -->
-    <footer class="bg-slate-900 border border-indigo-900/60 rounded-xl p-5 space-y-3">
+    <!-- ===================================================== Totals -->
+    <section class="panel border-indigo-900/60 p-5 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-lg font-bold text-slate-100">
-            <span x-text="yearFilter === 'ALL' ? 'Grand Total' : yearFilter + ' Total'"></span> (<span x-text="unpaidOnly ? 'Unpaid Active Orders' : 'All Active Orders'"></span>)
+            <span x-text="yearFilter === 'ALL' ? t('totals.grand') : t('totals.year', { year: yearFilter })"></span>
+            (<span x-text="unpaidOnly ? t('totals.scope_unpaid') : t('totals.scope_all')"></span>)
           </h2>
-          <p class="text-xs text-slate-400" x-text="(state.yearly_totals.active_count || 0) + ' of ' + (state.yearly_totals.total_count || 0) + ' items included in this total'"></p>
+          <p class="text-xs text-slate-400" x-text="t('totals.included', { n: state.yearly_totals.active_count, total: state.yearly_totals.total_count })"></p>
         </div>
-        <label class="flex items-center gap-1.5 text-xs text-slate-400">
-          <span>Year:</span>
-          <select
-            x-model="yearFilter"
-            @change="loadState()"
-            class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 outline-none focus:border-indigo-500"
-          >
-            <option value="ALL">All years</option>
-            <template x-for="y in state.available_years" :key="'year-' + y">
-              <option :value="String(y)" x-text="y"></option>
-            </template>
+        <label class="flex items-center gap-1.5 text-xs text-slate-400"><span x-text="t('totals.year_label')"></span>
+          <select x-model="yearFilter" @change="loadState()" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 outline-none focus:border-indigo-500">
+            <option value="ALL" x-text="t('totals.all_years')"></option>
+            <template x-for="y in state.available_years" :key="'year-' + y"><option :value="String(y)" x-text="y"></option></template>
           </select>
         </label>
       </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="grid grid-cols-1 gap-4" :class="currencies.length >= 3 ? 'md:grid-cols-4' : currencies.length === 2 ? 'md:grid-cols-3' : currencies.length === 1 ? 'md:grid-cols-2' : 'md:grid-cols-1'">
         <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div class="text-xs uppercase tracking-wider text-slate-400">Total (JPY)</div>
-          <div class="text-2xl font-bold mt-1 text-amber-300" x-text="'¥' + Number(state.yearly_totals.jpy || 0).toLocaleString()"></div>
+          <div class="text-xs uppercase tracking-wider text-slate-400" x-text="t('totals.total_cur', { cur: 'JPY' })"></div>
+          <div class="text-2xl font-bold mt-1 text-amber-300" x-text="yen(state.yearly_totals.jpy)"></div>
         </div>
-        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div class="text-xs uppercase tracking-wider text-slate-400">Total (GBP)</div>
-          <div class="text-2xl font-bold mt-1 text-sky-400" x-text="'£' + Number(state.yearly_totals.gbp || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></div>
-        </div>
-        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
-          <div class="text-xs uppercase tracking-wider text-slate-400">Total (MXN)</div>
-          <div class="text-2xl font-bold mt-1 text-emerald-400" x-text="'$' + Number(state.yearly_totals.mxn || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' MXN'"></div>
-        </div>
+        <template x-for="(cur, idx) in currencies" :key="'tt-' + cur">
+          <div class="bg-slate-950 border border-slate-800 rounded-xl p-4">
+            <div class="text-xs uppercase tracking-wider text-slate-400" x-text="t('totals.total_cur', { cur })"></div>
+            <div class="text-2xl font-bold mt-1" :class="currencyColor(idx)" x-text="money(state.yearly_totals.converted[cur], cur)"></div>
+          </div>
+        </template>
       </div>
+    </section>
+
+    <!-- ===================================================== Footer -->
+    <footer class="text-center text-xs text-slate-500 space-y-2 pb-4">
+      <p>
+        <span x-text="t('footer.support')"></span>
+        <a :href="state.app.kofi" target="_blank" rel="noopener noreferrer" class="text-amber-400 hover:underline">ko-fi.com/valerianai</a>
+      </p>
+      <p x-text="t('footer.disclaimer')"></p>
+      <p><span x-text="t('footer.version', { v: state.app.version })"></span> · <a :href="state.app.repo" target="_blank" rel="noopener noreferrer" class="hover:underline">GitHub</a></p>
     </footer>
   </div>
 
-  <script>
-    function trackerApp() {
-      return {
-        statusOptions: ['Pre-Ordered', 'Invoice Ready', 'Paid', 'Shipped', 'Delivered'],
-        converterJpy: 10000,
-        newUrl: '',
-        newShippingJpy: 0,
-        newOrderedDate: '',
-        newDeadline: '',
-        newOrderedBy: '',
-        newStatus: 'Pre-Ordered',
-        newTransitMin: 7,
-        newTransitMax: 21,
-        monthFilter: 'ALL',
-        statusFilter: 'ALL',
-        unpaidOnly: false,
-        yearFilter: 'ALL',
-        loading: false,
-        syncingId: null,
-        savedBadge: false,
-        savedTimer: null,
-        state: {
-          fx: { jpy_to_gbp: 0.00476, gbp_to_mxn: 25.5, jpy_to_mxn: 0.121, stale: false },
-          available_years: [],
-          default_ordered_by: '',
-          monthly_totals: [],
-          yearly_totals: { active_count: 0, total_count: 0, jpy: 0, gbp: 0, mxn: 0 },
-          items: []
-        },
-        placeholder(w, h, label) {
-          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`
-            + `<rect width="100%" height="100%" fill="#0f172a"/>`
-            + `<text x="50%" y="50%" fill="#94a3b8" font-family="sans-serif" font-size="${Math.max(10, Math.round(h / 14))}" `
-            + `text-anchor="middle" dominant-baseline="middle">${label}</text></svg>`;
-          return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
-        },
-        statusBadgeClass(status) {
-          switch (status) {
-            case 'Invoice Ready':
-              return 'bg-amber-950/90 text-amber-300 border-amber-600/70';
-            case 'Paid':
-              return 'bg-emerald-950/90 text-emerald-300 border-emerald-600/70';
-            case 'Shipped':
-              return 'bg-sky-950/90 text-sky-300 border-sky-600/70';
-            case 'Delivered':
-              return 'bg-teal-950/90 text-teal-200 border-teal-600/70';
-            default:
-              return 'bg-indigo-950/90 text-indigo-300 border-indigo-600/70';
-          }
-        },
-        convertedGbp() {
-          const amt = Number(this.converterJpy) || 0;
-          const rate = Number(this.state.fx.jpy_to_gbp) || 0;
-          return Number((amt * rate).toFixed(2));
-        },
-        convertedMxn() {
-          const gbp = this.convertedGbp();
-          const gbpRate = Number(this.state.fx.gbp_to_mxn) || 0;
-          return Number((gbp * gbpRate).toFixed(2));
-        },
-        flashSaved() {
-          this.savedBadge = true;
-          clearTimeout(this.savedTimer);
-          this.savedTimer = setTimeout(() => {
-            this.savedBadge = false;
-          }, 1800);
-        },
-        availableOrderMonths() {
-          const months = new Set();
-          (this.state.items || []).forEach(i => {
-            if (i.order_month && i.order_month.trim()) {
-              months.add(i.order_month.trim());
-            }
-          });
-          return Array.from(months).sort();
-        },
-        filteredCardItems() {
-          const items = this.state.items || [];
-          if (this.statusFilter === 'ALL') return items;
-          return items.filter(i => (i.status || 'Pre-Ordered') === this.statusFilter);
-        },
-        filteredLedgerItems() {
-          let items = this.state.items || [];
-          if (this.monthFilter !== 'ALL') {
-            items = items.filter(i => (i.order_month || '').trim() === this.monthFilter);
-          }
-          if (this.statusFilter !== 'ALL') {
-            items = items.filter(i => (i.status || 'Pre-Ordered') === this.statusFilter);
-          }
-          return items;
-        },
-        async loadState(refreshFx = false) {
-          const params = new URLSearchParams();
-          if (refreshFx) params.set('refresh_fx', 'true');
-          if (this.unpaidOnly) params.set('unpaid_only', 'true');
-          if (this.yearFilter !== 'ALL') params.set('year', this.yearFilter);
-          const qs = params.toString();
-          const res = await fetch('/api/state' + (qs ? '?' + qs : ''));
-          if (res.ok) {
-            this.state = await res.json();
-            if (!this.newOrderedBy && this.state.default_ordered_by) {
-              this.newOrderedBy = this.state.default_ordered_by;
-            }
-          }
-        },
-        async addItem() {
-          if (!this.newUrl) return;
-          this.loading = true;
-          try {
-            const res = await fetch('/api/items', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                url: this.newUrl,
-                shipping_jpy: Number(this.newShippingJpy) || 0,
-                ordered_date: this.newOrderedDate || '',
-                payment_deadline: this.newDeadline || null,
-                ordered_by: this.newOrderedBy || '',
-                status: this.newStatus || 'Pre-Ordered',
-                transit_days_min: Number(this.newTransitMin) || 7,
-                transit_days_max: Number(this.newTransitMax) || 21,
-                headless: false
-              })
-            });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              alert('Error: ' + (err.detail || 'Failed to index item'));
-            } else {
-              const data = await res.json().catch(() => ({}));
-              this.newUrl = '';
-              this.newShippingJpy = 0;
-              this.newOrderedDate = '';
-              this.newDeadline = '';
-              this.newStatus = 'Pre-Ordered';
-              await this.loadState();
-              this.flashSaved();
-              if (data.warnings && data.warnings.length) {
-                alert('Saved, but check this:\n- ' + data.warnings.join('\n- '));
-              }
-            }
-          } catch (e) {
-            alert('Network error: ' + e.message);
-          } finally {
-            this.loading = false;
-          }
-        },
-        async toggleActive(item) {
-          await fetch(`/api/items/${item.id}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ is_active: !item.is_active })
-          });
-          await this.loadState();
-          this.flashSaved();
-        },
-        async updateField(itemId, fields) {
-          const res = await fetch(`/api/items/${itemId}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(fields)
-          });
-          if (res.ok) {
-            await this.loadState();
-            this.flashSaved();
-          }
-        },
-        async syncItem(id) {
-          this.syncingId = id;
-          try {
-            const res = await fetch(`/api/items/${id}/sync?headless=false`, { method: 'POST' });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              alert('Sync Error: ' + (err.detail || 'Could not sync item'));
-            } else {
-              const data = await res.json().catch(() => ({}));
-              this.flashSaved();
-              if (data.warnings && data.warnings.length) {
-                alert('Synced, but check this:\n- ' + data.warnings.join('\n- '));
-              }
-            }
-            await this.loadState();
-          } finally {
-            this.syncingId = null;
-          }
-        },
-        async deleteItem(id) {
-          await fetch(`/api/items/${id}`, { method: 'DELETE' });
-          await this.loadState();
-        }
-      };
-    }
-  </script>
+  <!-- ===================================================== Settings modal -->
+  <div x-show="settingsOpen" x-cloak x-transition.opacity class="modal-backdrop" @click.self="settingsOpen = false">
+    <form class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" @submit.prevent="saveSettings()">
+      <div class="flex items-center justify-between">
+        <h2 id="settings-title" class="text-lg font-semibold" x-text="t('settings.title')"></h2>
+        <button type="button" class="btn btn-ghost" @click="settingsOpen = false" :aria-label="t('settings.cancel')">✕</button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="label" for="settings-first" x-text="t('settings.language')"></label>
+          <select id="settings-first" x-model="draft.language" class="field">
+            <option value="en">English</option>
+            <option value="es">Español</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="set-by" x-text="t('settings.ordered_by')"></label>
+          <input id="set-by" type="text" maxlength="40" x-model="draft.default_ordered_by" class="field" />
+        </div>
+      </div>
+
+      <fieldset class="space-y-2">
+        <legend class="label" x-text="t('settings.currencies')"></legend>
+        <p class="text-xs text-slate-500" x-text="t('settings.currencies_help')"></p>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <template x-for="n in [0, 1, 2]" :key="'cur-slot-' + n">
+            <select x-model="draft.currencies[n]" class="field" :aria-label="t('settings.currency_n', { n: n + 1 })">
+              <option value="" x-text="t('settings.none')"></option>
+              <template x-for="c in currencyOptions" :key="'opt-' + n + c.code">
+                <option :value="c.code" x-text="c.code + ' · ' + c.name" :selected="c.code === draft.currencies[n]"></option>
+              </template>
+            </select>
+          </template>
+        </div>
+      </fieldset>
+
+      <fieldset class="space-y-3">
+        <legend class="label" x-text="t('settings.reminders')"></legend>
+        <label class="flex flex-wrap items-center gap-2 text-sm">
+          <span x-text="t('settings.reminder_days')"></span>
+          <input type="number" min="0" max="60" x-model.number="draft.reminder_days" class="field !w-20" />
+        </label>
+        <label class="flex items-start gap-2 text-sm cursor-pointer">
+          <input type="checkbox" class="mt-0.5 rounded accent-indigo-500" x-model="draft.notifications" @change="onNotificationsToggle()" />
+          <span><span x-text="t('settings.notifications')"></span><br />
+            <span class="text-xs text-slate-500" x-text="t('settings.notifications_help')"></span></span>
+        </label>
+        <a href="/api/calendar.ics" class="btn btn-ghost" x-text="t('settings.calendar')"></a>
+      </fieldset>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" class="btn btn-ghost" @click="settingsOpen = false" x-text="t('settings.cancel')"></button>
+        <button type="submit" class="btn btn-primary" x-text="t('settings.save')"></button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ===================================================== Price history modal -->
+  <div x-show="historyOpen" x-cloak x-transition.opacity class="modal-backdrop" @click.self="historyOpen = false">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="history-title">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h2 id="history-title" class="text-lg font-semibold" x-text="t('history.title')"></h2>
+          <p class="text-sm text-slate-400 line-clamp-2" x-text="history ? history.name : ''"></p>
+        </div>
+        <button id="history-close" type="button" class="btn btn-ghost" @click="historyOpen = false" :aria-label="t('history.close')">✕</button>
+      </div>
+
+      <div x-show="historyHasData()">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
+          <label class="flex items-center gap-2 text-xs text-slate-400"><span x-text="t('history.currency')"></span>
+            <select x-model="historyCurrency" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200">
+              <option value="JPY">JPY</option>
+              <template x-for="cur in currencies" :key="'hc-' + cur"><option :value="cur" x-text="cur"></option></template>
+            </select>
+          </label>
+          <template x-if="historySummary()">
+            <div class="text-xs flex flex-wrap items-center gap-3">
+              <span class="text-slate-400" x-text="t('history.current') + ': '"></span>
+              <span class="font-semibold text-amber-300" x-text="money(historySummary().last * historyRate(), historyCurrency)"></span>
+              <span x-show="historySummary().changes > 0" class="px-2 py-0.5 rounded-full border"
+                :class="historySummary().delta <= 0 ? 'bg-emerald-950 text-emerald-300 border-emerald-700/60' : 'bg-rose-950 text-rose-300 border-rose-700/60'"
+                x-text="(historySummary().delta <= 0 ? '▼ ' : '▲ ') + t('history.since_first', { amount: money(Math.abs(historySummary().delta) * historyRate(), historyCurrency) })"></span>
+              <span class="text-slate-500" x-text="plural(historySummary().changes, 'history.changes')"></span>
+            </div>
+          </template>
+        </div>
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-2" x-html="chartSvg()"></div>
+        <p x-show="historyIsFlat()" class="text-xs text-slate-400 mt-2" x-text="t('history.flat')"></p>
+        <p class="text-[11px] text-slate-500 mt-2" x-show="history && history.last_synced" x-text="t('history.checked', { when: history ? fmtDateTime(history.last_synced) : '' })"></p>
+      </div>
+      <p x-show="!historyHasData()" class="text-sm text-slate-400 py-6 text-center" x-text="t('history.empty')"></p>
+    </div>
+  </div>
+
+  <!-- ===================================================== Toasts -->
+  <div class="fixed top-3 right-3 z-50 flex flex-col gap-2 w-[min(92vw,26rem)]" aria-live="assertive">
+    <template x-for="toast in toasts" :key="'toast-' + toast.id">
+      <div class="rounded-xl border px-4 py-3 text-sm shadow-xl whitespace-pre-line flex items-start gap-3"
+        :class="toast.kind === 'error' ? 'bg-rose-950 border-rose-700 text-rose-100' : toast.kind === 'warn' ? 'bg-amber-950 border-amber-700 text-amber-100' : 'bg-emerald-950 border-emerald-700 text-emerald-100'"
+        role="status">
+        <span class="flex-1" x-text="toast.text"></span>
+        <button type="button" class="opacity-70 hover:opacity-100" @click="dismissToast(toast.id)" :aria-label="t('history.close')">✕</button>
+      </div>
+    </template>
+  </div>
 </body>
 </html>

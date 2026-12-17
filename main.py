@@ -1,331 +1,399 @@
+"""Figure Pre-Order Indexer: local web app (FastAPI + SQLite)."""
+
+from __future__ import annotations
+
 import asyncio
+import contextlib
 import logging
-import re
 import sqlite3
 import sys
 from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
+from urllib.parse import urlsplit
 
 if sys.platform.startswith("win"):
+    # Playwright starts the browser as a subprocess, which needs the Proactor loop on Windows.
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
-from typing import Optional
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from config import DEFAULT_ORDERED_BY, FX_API_URL
-from database import DB_PATH, get_connection, init_db, normalize_month
-from scraper import fetch_amiami_item, parse_release_date
+import fx
+import reminders
+import vendors
+from config import (
+    APP_DIR,
+    APP_NAME,
+    APP_VERSION,
+    BACKUPS_DIR,
+    DB_PATH,
+    IMAGES_DIR,
+    KOFI_URL,
+    REPO_URL,
+)
+from database import (
+    PAID_STATUSES,
+    STATUSES,
+    SettingsError,
+    get_connection,
+    init_db,
+    load_settings,
+    normalize_month,
+    save_settings,
+)
+from i18n import load_strings
+from vendors.amiami import parse_release_date
+from vendors.base import VendorError
 
-logger = logging.getLogger("amiami")
+logger = logging.getLogger("fpi")
 
-BASE_DIR = Path(__file__).parent
-BACKUPS_DIR = BASE_DIR / "backups"
-BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+Status = Literal["Pre-Ordered", "Invoice Ready", "Paid", "Shipped", "Delivered"]
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver"}
+
+
+def _hostname(value: str) -> str:
+    """Host part of "//host:port" or "http://host:port", lower-cased; "" if there is none."""
+    try:
+        return (urlsplit(value).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def api_error(status: int, code: str, message: str = "") -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message or code})
+
+
+async def _warm_up_rates() -> None:
+    try:
+        await fx.get_rates(load_settings()["currencies"], force=True)
+    except Exception as exc:  # never block start-up on the network
+        logger.info("Could not fetch exchange rates at start-up: %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    await get_fx_rates(force_refresh=True)
-    yield
+    task = asyncio.create_task(_warm_up_rates())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
-app = FastAPI(title="AmiAmi Pre-Order Tracker", lifespan=lifespan)
+app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
 
-app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
-templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
-# Fallback rates are used only until the first successful live fetch (fetched_at stays None).
-FX_CACHE: dict = {
-    "fetched_at": None,
-    "jpy_to_gbp": 0.00476,
-    "gbp_to_mxn": 25.5,
-    "jpy_to_mxn": 0.121,
-}
-FX_REFRESH_AFTER = timedelta(hours=6)
-FX_STALE_AFTER = timedelta(hours=24)
+@app.middleware("http")
+async def local_only_guard(request: Request, call_next):
+    """The app has no login because it only listens on this computer. Refuse requests that
+    other websites could make on the user's behalf (DNS rebinding and cross-site posts)."""
+    if _hostname("//" + request.headers.get("host", "")) not in LOCAL_HOSTS:
+        return JSONResponse({"detail": {"code": "forbidden_host", "message": "Forbidden host"}}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        # Our own page always sends its real origin. "null" comes from sandboxed frames on other
+        # sites, so it is refused as well. Tools like curl send no Origin and are fine.
+        if origin is not None and _hostname(origin) not in LOCAL_HOSTS:
+            return JSONResponse(
+                {"detail": {"code": "forbidden_origin", "message": "Cross-site request blocked"}},
+                status_code=403,
+            )
+    return await call_next(request)
 
-PAID_STATUSES = {"Paid", "Shipped", "Delivered"}
 
+app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+app.mount("/images", StaticFiles(directory=IMAGES_DIR), name="images")
+templates = Jinja2Templates(directory=APP_DIR / "templates")
+
+
+# --------------------------------------------------------------------------- models
 
 class AddItemRequest(BaseModel):
-    url: str
-    shipping_jpy: int = 0
-    payment_deadline: Optional[str] = None
-    transit_days_min: int = 7
-    transit_days_max: int = 21
+    url: str = Field(min_length=3, max_length=2000)
+    shipping_jpy: int = Field(0, ge=0)
+    payment_deadline: str | None = None
+    transit_days_min: int = Field(7, ge=0)
+    transit_days_max: int = Field(21, ge=0)
     ordered_by: str = ""
     order_month: str = ""
     ordered_date: str = ""
     order_number: str = ""
-    status: str = "Pre-Ordered"
+    status: Status = "Pre-Ordered"
     headless: bool = False
 
 
 class UpdateItemRequest(BaseModel):
-    is_active: Optional[bool] = None
-    name: Optional[str] = None
-    custom_title: Optional[str] = None
-    price_jpy: Optional[int] = None
-    shipping_jpy: Optional[int] = None
-    release_label: Optional[str] = None
-    release_date: Optional[str] = None
-    payment_deadline: Optional[str] = None
-    transit_days_min: Optional[int] = None
-    transit_days_max: Optional[int] = None
-    order_number: Optional[str] = None
-    order_month: Optional[str] = None
-    ordered_date: Optional[str] = None
-    ordered_by: Optional[str] = None
-    notes: Optional[str] = None
-    status: Optional[str] = None
+    is_active: bool | None = None
+    name: str | None = None
+    custom_title: str | None = None
+    price_jpy: int | None = Field(None, ge=0)
+    shipping_jpy: int | None = Field(None, ge=0)
+    release_label: str | None = None
+    release_date: str | None = None
+    payment_deadline: str | None = None
+    transit_days_min: int | None = Field(None, ge=0)
+    transit_days_max: int | None = Field(None, ge=0)
+    order_number: str | None = None
+    order_month: str | None = None
+    ordered_date: str | None = None
+    ordered_by: str | None = None
+    notes: str | None = None
+    status: Status | None = None
 
 
-async def get_fx_rates(force_refresh: bool = False) -> dict:
-    now = datetime.now(timezone.utc)
-    if (
-        not force_refresh
-        and FX_CACHE["fetched_at"] is not None
-        and (now - FX_CACHE["fetched_at"]) < FX_REFRESH_AFTER
-    ):
-        return FX_CACHE
+class SettingsRequest(BaseModel):
+    language: str | None = None
+    currencies: list[str] | None = None
+    default_ordered_by: str | None = None
+    reminder_days: int | None = None
+    notifications: bool | None = None
 
+
+# --------------------------------------------------------------------------- helpers
+
+def _valid_day(value: str | None) -> str | None:
+    """Accept YYYY-MM-DD or empty; anything else is rejected rather than stored."""
+    if not value:
+        return None
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r1 = await client.get(FX_API_URL, params={"from": "JPY", "to": "GBP,MXN"})
-            r2 = await client.get(FX_API_URL, params={"from": "GBP", "to": "MXN"})
-            if r1.status_code == 200 and r2.status_code == 200:
-                d1 = r1.json().get("rates", {})
-                d2 = r2.json().get("rates", {})
-                jpy_gbp = float(d1.get("GBP", FX_CACHE["jpy_to_gbp"]))
-                gbp_mxn = float(d2.get("MXN", FX_CACHE["gbp_to_mxn"]))
-                chained_jpy_mxn = jpy_gbp * gbp_mxn
-                FX_CACHE.update(
-                    {
-                        "fetched_at": now,
-                        "jpy_to_gbp": jpy_gbp,
-                        "gbp_to_mxn": gbp_mxn,
-                        "jpy_to_mxn": chained_jpy_mxn,
-                    }
-                )
-            else:
-                logger.warning(
-                    "Exchange-rate request failed (HTTP %s / %s); keeping previous rates.",
-                    r1.status_code,
-                    r2.status_code,
-                )
-    except Exception as exc:
-        logger.warning("Could not refresh exchange rates (%s); keeping previous rates.", exc)
-
-    return FX_CACHE
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise api_error(422, "invalid_date", f"Not a valid date: {value}") from None
 
 
-def fx_is_stale(fx: dict) -> bool:
-    fetched = fx["fetched_at"]
-    return fetched is None or (datetime.now(timezone.utc) - fetched) > FX_STALE_AFTER
+def collapse_prices(prices: list[int]) -> list[int]:
+    """Drop repeats so only real price changes remain (older versions saved every sync)."""
+    out: list[int] = []
+    for price in prices:
+        if not out or out[-1] != price:
+            out.append(price)
+    return out
 
 
-def convert_jpy(amount_jpy: float, fx: dict) -> dict:
-    gbp = round(amount_jpy * fx["jpy_to_gbp"], 2)
-    mxn = round(gbp * fx["gbp_to_mxn"], 2)
+def price_change(prices: list[int]) -> dict | None:
+    steps = collapse_prices(prices)
+    if len(steps) < 2:
+        return None
     return {
-        "jpy": round(amount_jpy),
-        "gbp": gbp,
-        "mxn": mxn,
+        "first": steps[0],
+        "previous": steps[-2],
+        "latest": steps[-1],
+        "since_first": steps[-1] - steps[0],
+        "last_change": steps[-1] - steps[-2],
+        "changes": len(steps) - 1,
     }
 
 
-def order_year(item: dict) -> Optional[int]:
+def record_price(conn: sqlite3.Connection, key: str, price: int, when_iso: str) -> bool:
+    """Save a price only if it differs from the last one saved, so history shows changes."""
+    last = conn.execute(
+        "SELECT price_jpy FROM price_history WHERE gcode = ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
+        (key,),
+    ).fetchone()
+    if last is not None and last["price_jpy"] == price:
+        return False
+    conn.execute(
+        "INSERT INTO price_history (gcode, price_jpy, recorded_at) VALUES (?, ?, ?)", (key, price, when_iso)
+    )
+    return True
+
+
+def order_year(item: dict) -> int | None:
     """Year an order belongs to: from order_month (YYYY-MM), else from ordered_date."""
     for key in ("order_month", "ordered_date"):
         value = (item.get(key) or "").strip()
-        if re.match(r"^\d{4}", value):
+        if len(value) >= 4 and value[:4].isdigit():
             return int(value[:4])
     return None
 
 
-def enrich_item(row: dict, fx: dict) -> dict:
+def enrich_item(row: dict, snapshot: fx.FxSnapshot, prices: list[int]) -> dict:
     today = date.today()
-    subtotal_jpy = int(row["price_jpy"]) + int(row["shipping_jpy"])
-    converted = convert_jpy(subtotal_jpy, fx)
+    subtotal = int(row["price_jpy"]) + int(row["shipping_jpy"])
 
-    days_to_release = None
+    def days_until(value: str | None) -> int | None:
+        try:
+            return (date.fromisoformat(value) - today).days if value else None
+        except ValueError:
+            return None
+
+    delivery_start = delivery_end = None
     if row["release_date"]:
         try:
-            rel_dt = date.fromisoformat(row["release_date"])
-            days_to_release = (rel_dt - today).days
+            released = date.fromisoformat(row["release_date"])
+            delivery_start = (released + timedelta(days=int(row["transit_days_min"]))).isoformat()
+            delivery_end = (released + timedelta(days=int(row["transit_days_max"]))).isoformat()
         except ValueError:
             pass
 
-    days_to_payment = None
-    if row["payment_deadline"]:
-        try:
-            pay_dt = date.fromisoformat(row["payment_deadline"])
-            days_to_payment = (pay_dt - today).days
-        except ValueError:
-            pass
-
-    delivery_window = "Release date TBD"
-    if row["release_date"]:
-        try:
-            rel_dt = date.fromisoformat(row["release_date"])
-            est_start = rel_dt + timedelta(days=int(row["transit_days_min"]))
-            est_end = rel_dt + timedelta(days=int(row["transit_days_max"]))
-            delivery_window = f"{est_start.strftime('%b %d, %Y')} – {est_end.strftime('%b %d, %Y')}"
-        except ValueError:
-            pass
-
-    display_name = (row.get("custom_title") or "").strip() or row["name"]
-    clean_order_month = (row.get("order_month") or "").strip() or "Unassigned Month"
-    status = (row.get("status") or "").strip() or "Pre-Ordered"
-
+    status = (row["status"] or "").strip() or "Pre-Ordered"
+    vendor = row["vendor"] or "amiami"
     return {
-        **row,
-        "display_name": display_name,
-        "custom_title": row.get("custom_title") or "",
-        "order_number": row.get("order_number") or "",
-        "order_month": row.get("order_month") or "",
-        "clean_order_month": clean_order_month,
-        "ordered_date": row.get("ordered_date") or "",
-        "ordered_by": row.get("ordered_by") or DEFAULT_ORDERED_BY,
-        "notes": row.get("notes") or "",
+        "id": row["id"],
+        "gcode": row["gcode"],
+        "vendor": vendor,
+        "vendor_label": vendors.vendor_label(vendor),
+        "name": row["name"],
+        "display_name": (row["custom_title"] or "").strip() or row["name"],
+        "custom_title": row["custom_title"] or "",
+        "url": row["url"],
+        "image_url": f"/images/{row['image_filename']}" if row["image_filename"] else None,
+        "price_jpy": int(row["price_jpy"]),
+        "shipping_jpy": int(row["shipping_jpy"]),
+        "subtotal_jpy": subtotal,
+        "converted": snapshot.convert_all(subtotal),
+        "release_label": row["release_label"] or "",
+        "release_date": row["release_date"] or "",
+        "days_to_release": days_until(row["release_date"]),
+        "payment_deadline": row["payment_deadline"] or "",
+        "days_to_payment": days_until(row["payment_deadline"]),
+        "delivery_start": delivery_start,
+        "delivery_end": delivery_end,
+        "transit_days_min": int(row["transit_days_min"]),
+        "transit_days_max": int(row["transit_days_max"]),
+        "is_active": bool(row["is_active"]),
         "status": status,
         "is_paid": status in PAID_STATUSES,
-        "is_active": bool(row["is_active"]),
-        "subtotal_jpy": subtotal_jpy,
-        "price_gbp": converted["gbp"],
-        "price_mxn": converted["mxn"],
-        "days_to_release": days_to_release,
-        "days_to_payment": days_to_payment,
-        "delivery_window": delivery_window,
+        "order_number": row["order_number"] or "",
+        "order_month": row["order_month"] or "",
+        "ordered_date": row["ordered_date"] or "",
+        "ordered_by": row["ordered_by"] or "",
+        "notes": row["notes"] or "",
+        "last_synced": row["last_synced"] or "",
+        "price_change": price_change(prices),
     }
 
 
+def _fx_payload(snapshot: fx.FxSnapshot) -> dict:
+    return {
+        "base": "JPY",
+        "rates": snapshot.rates,
+        "fetched_at": snapshot.fetched_at.isoformat() if snapshot.fetched_at else None,
+        "stale": snapshot.stale,
+        "source": snapshot.source,
+    }
+
+
+# --------------------------------------------------------------------------- pages
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html")
+    settings = load_settings()
+    context = {
+        "lang": settings["language"],
+        "strings": load_strings(settings["language"]),
+        "app": {"name": APP_NAME, "version": APP_VERSION, "kofi": KOFI_URL, "repo": REPO_URL},
+    }
+    return templates.TemplateResponse(request=request, name="index.html", context=context)
 
+
+@app.get("/api/health")
+async def health():
+    return {"app": "figure-preorder-indexer", "version": APP_VERSION}
+
+
+# --------------------------------------------------------------------------- state
 
 @app.get("/api/state")
-async def get_state(
-    refresh_fx: bool = False,
-    unpaid_only: bool = False,
-    year: Optional[int] = None,
-):
-    fx = await get_fx_rates(force_refresh=refresh_fx)
+async def get_state(refresh_fx: bool = False, unpaid_only: bool = False, year: int | None = None):
     with get_connection() as conn:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM items ORDER BY id DESC").fetchall()]
+        settings = load_settings(conn)
+        rows = [dict(r) for r in conn.execute("SELECT * FROM items ORDER BY id DESC")]
+        history: dict[str, list[int]] = {}
+        for r in conn.execute("SELECT gcode, price_jpy FROM price_history ORDER BY gcode, recorded_at, id"):
+            history.setdefault(r["gcode"], []).append(r["price_jpy"])
 
-    items = [enrich_item(r, fx) for r in rows]
-    counted_items = [
-        i for i in items
-        if i["is_active"] and (not unpaid_only or not i["is_paid"])
+    snapshot = await fx.get_rates(settings["currencies"], force=refresh_fx)
+    items = [enrich_item(r, snapshot, history.get(r["gcode"], [])) for r in rows]
+    counted = [i for i in items if i["is_active"] and (not unpaid_only or not i["is_paid"])]
+
+    buckets: dict[str, dict] = {}
+    for item in counted:
+        bucket = buckets.setdefault(item["order_month"], {"month": item["order_month"], "item_count": 0, "jpy": 0})
+        bucket["item_count"] += 1
+        bucket["jpy"] += item["subtotal_jpy"]
+    # Months in order, with orders that have no month last.
+    monthly = [
+        {**b, "converted": snapshot.convert_all(b["jpy"])}
+        for b in sorted(buckets.values(), key=lambda b: (b["month"] == "", b["month"]))
     ]
 
-    month_buckets: dict[str, dict] = {}
-    for item in counted_items:
-        m_key = item["clean_order_month"]
-        if m_key not in month_buckets:
-            month_buckets[m_key] = {
-                "month": m_key,
-                "item_count": 0,
-                "jpy": 0,
-            }
-        month_buckets[m_key]["item_count"] += 1
-        month_buckets[m_key]["jpy"] += item["subtotal_jpy"]
-
-    monthly_totals = []
-    for m_key in sorted(month_buckets.keys()):
-        bucket = month_buckets[m_key]
-        conv = convert_jpy(bucket["jpy"], fx)
-        monthly_totals.append(
-            {
-                "month": bucket["month"],
-                "item_count": bucket["item_count"],
-                "jpy": conv["jpy"],
-                "gbp": conv["gbp"],
-                "mxn": conv["mxn"],
-            }
-        )
-
-    # Years that have at least one order, for the year picker. Orders with no
-    # month/date only appear in the "all years" total.
-    available_years = sorted({y for y in (order_year(i) for i in items) if y is not None})
-
-    total_items = counted_items
-    if year is not None:
-        total_items = [i for i in counted_items if order_year(i) == year]
-
+    total_items = counted if year is None else [i for i in counted if order_year(i) == year]
     total_jpy = sum(i["subtotal_jpy"] for i in total_items)
-    total_conv = convert_jpy(total_jpy, fx)
 
     return {
-        "fx": {
-            "jpy_to_gbp": fx["jpy_to_gbp"],
-            "gbp_to_mxn": fx["gbp_to_mxn"],
-            "jpy_to_mxn": round(fx["jpy_to_mxn"], 4),
-            "fetched_at": fx["fetched_at"].isoformat() if fx["fetched_at"] else None,
-            "stale": fx_is_stale(fx),
-        },
-        "default_ordered_by": DEFAULT_ORDERED_BY,
-        "available_years": available_years,
+        "app": {"name": APP_NAME, "version": APP_VERSION, "kofi": KOFI_URL, "repo": REPO_URL},
+        "settings": settings,
+        "fx": _fx_payload(snapshot),
+        "available_years": sorted({y for y in (order_year(i) for i in items) if y is not None}),
         "selected_year": year,
-        "monthly_totals": monthly_totals,
-        # Key name kept for the dashboard; it is the total for the selected year,
-        # or for all years when no year is selected.
+        "monthly_totals": monthly,
         "yearly_totals": {
             "active_count": len(total_items),
             "total_count": len(items),
-            "jpy": total_conv["jpy"],
-            "gbp": total_conv["gbp"],
-            "mxn": total_conv["mxn"],
+            "jpy": total_jpy,
+            "converted": snapshot.convert_all(total_jpy),
         },
+        "reminders": reminders.compute_reminders(items, date.today(), settings["reminder_days"]),
+        "vendors": vendors.vendor_catalog(),
+        "statuses": list(STATUSES),
         "items": items,
     }
 
 
-@app.get("/api/backup")
-async def backup_database():
-    if not DB_PATH.exists():
-        raise HTTPException(status_code=404, detail="Database file not found")
+# --------------------------------------------------------------------------- settings
 
-    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    backup_filename = f"amiami_backup_{timestamp}.db"
-    backup_path = BACKUPS_DIR / backup_filename
+@app.get("/api/settings")
+async def get_settings():
+    return load_settings()
 
-    # Use SQLite's native online backup API so the snapshot is 100% consistent
-    with sqlite3.connect(DB_PATH) as src_conn, sqlite3.connect(backup_path) as dst_conn:
-        src_conn.backup(dst_conn)
 
-    return FileResponse(
-        path=backup_path,
-        filename=backup_filename,
-        media_type="application/octet-stream",
-    )
+@app.put("/api/settings")
+async def put_settings(payload: SettingsRequest):
+    try:
+        saved = save_settings(payload.model_dump(exclude_none=True))
+    except SettingsError as exc:
+        raise api_error(422, str(exc)) from None
+    if "currencies" in payload.model_dump(exclude_none=True):
+        await fx.get_rates(saved["currencies"])  # fetch the new currencies right away
+    return saved
 
+
+@app.get("/api/currencies")
+async def get_currencies():
+    return await fx.get_supported_currencies()
+
+
+# --------------------------------------------------------------------------- items
 
 @app.post("/api/items")
 async def add_item(payload: AddItemRequest):
+    deadline = _valid_day(payload.payment_deadline)  # check cheap things before opening a browser
     try:
-        scraped = await fetch_amiami_item(payload.url, headless=payload.headless)
-    except Exception as exc:
-        msg = str(exc).strip() or repr(exc)
-        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {msg}")
+        scraped = await vendors.fetch_item(payload.url, headless=payload.headless)
+    except VendorError as exc:
+        raise api_error(400, exc.code, exc.message) from None
+    except Exception as exc:  # browser or network trouble we did not anticipate
+        logger.exception("Fetching %s failed", payload.url)
+        raise api_error(400, "fetch_failed", f"{type(exc).__name__}: {str(exc).strip() or repr(exc)}") from None
 
-    default_order_month = normalize_month(payload.order_month)
-    if not default_order_month and payload.ordered_date:
-        default_order_month = normalize_month(payload.ordered_date[:7])
+    settings = load_settings()
+    warnings = list(scraped.warnings)
+    if not deadline and scraped.payment_deadline_hint:
+        deadline = scraped.payment_deadline_hint
+        warnings.append("payment_date_estimated")
 
-    # A failed price read is stored as 0 for a brand-new item, but never overwrites a real price.
-    scraped_price = scraped["price_jpy"] or 0
+    order_month = normalize_month(payload.order_month)
+    if not order_month and payload.ordered_date:
+        order_month = normalize_month(payload.ordered_date[:7])
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
@@ -333,12 +401,13 @@ async def add_item(payload: AddItemRequest):
                 gcode, name, url, image_filename, price_jpy, shipping_jpy,
                 release_label, release_date, payment_deadline,
                 transit_days_min, transit_days_max, is_active, last_synced,
-                ordered_by, order_month, ordered_date, order_number, status
+                ordered_by, order_month, ordered_date, order_number, status, vendor
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(gcode) DO UPDATE SET
                 name = CASE WHEN excluded.name != excluded.gcode THEN excluded.name ELSE items.name END,
                 url = excluded.url,
+                vendor = excluded.vendor,
                 image_filename = COALESCE(excluded.image_filename, items.image_filename),
                 price_jpy = CASE WHEN excluded.price_jpy > 0 THEN excluded.price_jpy ELSE items.price_jpy END,
                 shipping_jpy = excluded.shipping_jpy,
@@ -348,68 +417,47 @@ async def add_item(payload: AddItemRequest):
                 last_synced = excluded.last_synced
             """,
             (
-                scraped["gcode"],
-                scraped["name"],
-                scraped["url"],
-                scraped["image_filename"],
-                scraped_price,
-                payload.shipping_jpy,
-                scraped["release_label"],
-                scraped["release_date"],
-                payload.payment_deadline,
-                payload.transit_days_min,
-                payload.transit_days_max,
-                now_iso,
-                payload.ordered_by.strip() or DEFAULT_ORDERED_BY,
-                default_order_month,
-                payload.ordered_date,
-                payload.order_number.strip(),
-                payload.status.strip() or "Pre-Ordered",
+                scraped.key, scraped.name, scraped.url, scraped.image_filename,
+                scraped.price_jpy or 0, payload.shipping_jpy,
+                scraped.release_label, scraped.release_date, deadline,
+                payload.transit_days_min, payload.transit_days_max, now_iso,
+                payload.ordered_by.strip() or settings["default_ordered_by"],
+                order_month, payload.ordered_date, payload.order_number.strip(),
+                payload.status, scraped.vendor,
             ),
         )
-        if scraped["price_jpy"]:
-            conn.execute(
-                "INSERT INTO price_history (gcode, price_jpy, recorded_at) VALUES (?, ?, ?)",
-                (scraped["gcode"], scraped["price_jpy"], now_iso),
-            )
+        if scraped.price_jpy:
+            record_price(conn, scraped.key, scraped.price_jpy, now_iso)
         conn.commit()
 
-    return {"status": "ok", "gcode": scraped["gcode"], "warnings": scraped["warnings"]}
+    return {"status": "ok", "key": scraped.key, "vendor": scraped.vendor, "warnings": warnings}
 
 
 @app.patch("/api/items/{item_id}")
 async def update_item(item_id: int, payload: UpdateItemRequest):
+    data = payload.model_dump(exclude_unset=True)
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         if not row:
-            raise HTTPException(status_code=404, detail="Item not found")
+            raise api_error(404, "not_found", "Item not found")
 
-        new_rel_label = row["release_label"]
-        new_rel_date = row["release_date"]
-        if payload.release_label is not None:
-            parsed_label, parsed_date = parse_release_date(payload.release_label)
-            new_rel_label = parsed_label or payload.release_label.strip()
+        release_label, release_date = row["release_label"], row["release_date"]
+        if data.get("release_label") is not None:
+            parsed_label, parsed_date = parse_release_date(data["release_label"])
+            release_label = parsed_label or data["release_label"].strip()
             if parsed_date:
-                new_rel_date = parsed_date
-        if payload.release_date is not None:
-            new_rel_date = payload.release_date or None
+                release_date = parsed_date
+        if data.get("release_date") is not None:
+            release_date = _valid_day(data["release_date"])
 
-        new_active = row["is_active"] if payload.is_active is None else (1 if payload.is_active else 0)
-        new_name = row["name"] if payload.name is None else payload.name
-        new_custom_title = row["custom_title"] if payload.custom_title is None else payload.custom_title
-        new_price = row["price_jpy"] if payload.price_jpy is None else payload.price_jpy
-        new_shipping = row["shipping_jpy"] if payload.shipping_jpy is None else payload.shipping_jpy
-        new_deadline = payload.payment_deadline if payload.payment_deadline is not None else row["payment_deadline"]
-        new_min = row["transit_days_min"] if payload.transit_days_min is None else payload.transit_days_min
-        new_max = row["transit_days_max"] if payload.transit_days_max is None else payload.transit_days_max
-        new_order_num = row["order_number"] if payload.order_number is None else payload.order_number
-        new_order_month = (
-            row["order_month"] if payload.order_month is None else normalize_month(payload.order_month)
-        )
-        new_ordered_date = row["ordered_date"] if payload.ordered_date is None else payload.ordered_date
-        new_ordered_by = row["ordered_by"] if payload.ordered_by is None else payload.ordered_by
-        new_notes = row["notes"] if payload.notes is None else payload.notes
-        new_status = row["status"] if payload.status is None else payload.status
+        def pick(field: str):
+            return row[field] if data.get(field) is None else data[field]
+
+        deadline = row["payment_deadline"]
+        if "payment_deadline" in data:
+            deadline = _valid_day(data["payment_deadline"])
+        order_month = row["order_month"] if data.get("order_month") is None else normalize_month(data["order_month"])
+        is_active = row["is_active"] if data.get("is_active") is None else (1 if data["is_active"] else 0)
 
         conn.execute(
             """
@@ -422,27 +470,14 @@ async def update_item(item_id: int, payload: UpdateItemRequest):
             WHERE id = ?
             """,
             (
-                new_active,
-                new_name,
-                new_custom_title,
-                new_price,
-                new_shipping,
-                new_rel_label,
-                new_rel_date,
-                new_deadline,
-                new_min,
-                new_max,
-                new_order_num,
-                new_order_month,
-                new_ordered_date,
-                new_ordered_by,
-                new_notes,
-                new_status,
-                item_id,
+                is_active, pick("name"), pick("custom_title"), pick("price_jpy"), pick("shipping_jpy"),
+                release_label, release_date, deadline,
+                pick("transit_days_min"), pick("transit_days_max"),
+                pick("order_number"), order_month, pick("ordered_date"), pick("ordered_by"),
+                pick("notes"), pick("status"), item_id,
             ),
         )
         conn.commit()
-
     return {"status": "ok"}
 
 
@@ -450,20 +485,21 @@ async def update_item(item_id: int, payload: UpdateItemRequest):
 async def sync_item(item_id: int, headless: bool = False):
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Item not found")
+    if not row:
+        raise api_error(404, "not_found", "Item not found")
 
     try:
-        scraped = await fetch_amiami_item(row["url"], headless=headless)
+        scraped = await vendors.fetch_item(row["url"], headless=headless)
+    except VendorError as exc:
+        raise api_error(400, exc.code, exc.message) from None
     except Exception as exc:
-        msg = str(exc).strip() or repr(exc)
-        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {msg}")
+        logger.exception("Syncing %s failed", row["url"])
+        raise api_error(400, "fetch_failed", f"{type(exc).__name__}: {str(exc).strip() or repr(exc)}") from None
 
     # Keep what we already have when the page could not be read properly.
-    new_price = scraped["price_jpy"] if scraped["price_jpy"] else row["price_jpy"]
-    new_name = scraped["name"] if scraped["name"] != row["gcode"] else row["name"]
-
-    now_iso = datetime.now(timezone.utc).isoformat()
+    new_price = scraped.price_jpy or row["price_jpy"]
+    new_name = scraped.name if scraped.name != row["gcode"] else row["name"]
+    now_iso = datetime.now(UTC).isoformat()
     with get_connection() as conn:
         conn.execute(
             """
@@ -473,29 +509,84 @@ async def sync_item(item_id: int, headless: bool = False):
                 release_date = COALESCE(?, release_date), last_synced = ?
             WHERE id = ?
             """,
-            (
-                new_name,
-                scraped["image_filename"],
-                new_price,
-                scraped["release_label"],
-                scraped["release_date"],
-                now_iso,
-                item_id,
-            ),
+            (new_name, scraped.image_filename, new_price, scraped.release_label,
+             scraped.release_date, now_iso, item_id),
         )
-        if scraped["price_jpy"]:
-            conn.execute(
-                "INSERT INTO price_history (gcode, price_jpy, recorded_at) VALUES (?, ?, ?)",
-                (row["gcode"], scraped["price_jpy"], now_iso),
-            )
+        changed = bool(scraped.price_jpy) and record_price(conn, row["gcode"], scraped.price_jpy, now_iso)
         conn.commit()
 
-    return {"status": "ok", "price_jpy": new_price, "warnings": scraped["warnings"]}
+    return {
+        "status": "ok",
+        "price_jpy": new_price,
+        "price_changed": changed and new_price != row["price_jpy"],
+        "previous_price_jpy": row["price_jpy"],
+        "warnings": scraped.warnings,
+    }
+
+
+@app.get("/api/items/{item_id}/history")
+async def item_history(item_id: int):
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not row:
+            raise api_error(404, "not_found", "Item not found")
+        points = [
+            {"at": r["recorded_at"], "price_jpy": r["price_jpy"]}
+            for r in conn.execute(
+                "SELECT price_jpy, recorded_at FROM price_history WHERE gcode = ? ORDER BY recorded_at, id",
+                (row["gcode"],),
+            )
+        ]
+    # Merge repeats from older versions into real changes, keeping the first date of each price.
+    steps: list[dict] = []
+    for point in points:
+        if not steps or steps[-1]["price_jpy"] != point["price_jpy"]:
+            steps.append(point)
+    return {
+        "id": item_id,
+        "name": (row["custom_title"] or "").strip() or row["name"],
+        "current_price_jpy": int(row["price_jpy"]),
+        "last_synced": row["last_synced"] or "",
+        "points": steps,
+    }
 
 
 @app.delete("/api/items/{item_id}")
 async def delete_item(item_id: int):
     with get_connection() as conn:
+        row = conn.execute("SELECT gcode FROM items WHERE id = ?", (item_id,)).fetchone()
         conn.execute("DELETE FROM items WHERE id = ?", (item_id,))
+        if row:
+            conn.execute("DELETE FROM price_history WHERE gcode = ?", (row["gcode"],))
         conn.commit()
     return {"status": "ok"}
+
+
+# --------------------------------------------------------------------------- exports
+
+@app.get("/api/calendar.ics")
+async def calendar_file():
+    with get_connection() as conn:
+        settings = load_settings(conn)
+        rows = [dict(r) for r in conn.execute("SELECT * FROM items ORDER BY id")]
+    snapshot = fx.FxSnapshot({}, None, "fallback")
+    items = [enrich_item(r, snapshot, []) for r in rows]
+    body = reminders.build_ics(items, settings["reminder_days"])
+    return Response(
+        content=body,
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="payment-deadlines.ics"'},
+    )
+
+
+@app.get("/api/backup")
+async def backup_database():
+    if not DB_PATH.exists():
+        raise api_error(404, "not_found", "Database file not found")
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    backup_filename = f"amiami_backup_{timestamp}.db"
+    backup_path = BACKUPS_DIR / backup_filename
+    # SQLite's online backup API gives a consistent snapshot even while the app is running.
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as src, contextlib.closing(sqlite3.connect(backup_path)) as dst:
+        src.backup(dst)
+    return FileResponse(path=backup_path, filename=backup_filename, media_type="application/octet-stream")
